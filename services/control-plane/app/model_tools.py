@@ -44,10 +44,47 @@ WEB_FETCH_CACHE_MAX_ENTRIES = 32
 WEB_FETCH_CLEAN_TEXT_MAX_CHARS = 200000
 WEB_FETCH_STOP_WORDS = {"a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where", "which", "who", "with"}
 WEB_FETCH_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+TRANSIENT_WEB_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
 
 
 class ModelToolError(ValueError):
     pass
+
+
+def model_tool_http_failure(name: str, error: httpx.HTTPStatusError) -> dict[str, Any]:
+    """Return a bounded failure contract without exposing an upstream body."""
+    status_code = error.response.status_code
+    if status_code in {401, 403}:
+        message = "the remote endpoint denied access"
+    elif status_code == 404:
+        message = "the remote endpoint did not contain the requested resource"
+    elif status_code == 410:
+        message = "the requested remote resource is no longer available"
+    elif status_code == 429:
+        message = "the remote endpoint rate-limited the request"
+    elif status_code >= 500:
+        message = "the remote endpoint is temporarily unavailable"
+    else:
+        message = f"the remote endpoint returned HTTP {status_code}"
+    return {
+        "ok": False,
+        "tool": name,
+        "error": message,
+        "error_type": "upstream_http",
+        "status_code": status_code,
+        "retryable": status_code in TRANSIENT_WEB_STATUS_CODES,
+    }
+
+
+def model_tool_transport_failure(name: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "tool": name,
+        "error": "the remote endpoint could not be reached",
+        "error_type": "transport",
+        "status_code": 0,
+        "retryable": True,
+    }
 
 
 def resolve_hostname_addresses(hostname: str, port: int | None) -> list[str]:
@@ -565,14 +602,28 @@ class ModelToolRegistry:
     async def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name not in self.tool_names():
             return {"ok": False, "error": f"tool is not enabled: {name}"}
-        if name == "web_search":
-            return await self.web_search(arguments)
-        if name == "web_fetch":
-            return await self.web_fetch(arguments)
-        definition = self.custom_definitions.get(name)
-        if definition is not None and definition.kind == "http-json":
-            return await self.http_json_tool(definition, arguments)
-        return {"ok": False, "error": f"unknown tool: {name}"}
+        try:
+            if name == "web_search":
+                return await self.web_search(arguments)
+            if name == "web_fetch":
+                return await self.web_fetch(arguments)
+            definition = self.custom_definitions.get(name)
+            if definition is not None and definition.kind == "http-json":
+                return await self.http_json_tool(definition, arguments)
+            return {"ok": False, "error": f"unknown tool: {name}"}
+        except ModelToolError as error:
+            return {
+                "ok": False,
+                "tool": name,
+                "error": str(error),
+                "error_type": "invalid_request",
+                "status_code": 422,
+                "retryable": False,
+            }
+        except httpx.HTTPStatusError as error:
+            return model_tool_http_failure(name, error)
+        except httpx.RequestError:
+            return model_tool_transport_failure(name)
 
     async def web_fetch(self, arguments: dict[str, Any]) -> dict[str, Any]:
         url = validate_tool_url(

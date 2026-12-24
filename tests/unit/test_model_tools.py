@@ -104,6 +104,44 @@ class ModelToolPolicyTests(unittest.TestCase):
         self.assertIn("query", properties)
         self.assertEqual(properties["max_chars"]["maximum"], 12000)
 
+    def test_web_fetch_preserves_terminal_http_status_as_structured_failure(self) -> None:
+        registry = model_tools.ModelToolRegistry(
+            model_tools.ModelToolSettings(allowed_tools=("web_fetch",)),
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(404, request=request)
+            ),
+            resolver=lambda _host, _port: ["93.184.216.34"],
+        )
+        result = asyncio.run(registry.execute(
+            "web_fetch", {"url": "https://example.com/missing"}
+        ))
+        self.assertEqual(result, {
+            "ok": False,
+            "tool": "web_fetch",
+            "error": "the remote endpoint did not contain the requested resource",
+            "error_type": "upstream_http",
+            "status_code": 404,
+            "retryable": False,
+        })
+
+    def test_web_fetch_marks_transient_transport_failure_without_generic_500(self) -> None:
+        def unavailable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused", request=request)
+
+        registry = model_tools.ModelToolRegistry(
+            model_tools.ModelToolSettings(allowed_tools=("web_fetch",)),
+            transport=httpx.MockTransport(unavailable),
+            resolver=lambda _host, _port: ["93.184.216.34"],
+        )
+        result = asyncio.run(registry.execute(
+            "web_fetch", {"url": "https://example.com/unavailable"}
+        ))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status_code"], 0)
+        self.assertEqual(result["error_type"], "transport")
+        self.assertTrue(result["retryable"])
+        self.assertNotIn("connection refused", result["error"])
+
     def test_search_result_parser_extracts_links(self) -> None:
         parser = model_tools.SearchResultParser("https://search.example/")
         parser.feed('<a href="https://example.com/a">First result</a><a href="/local">Local result</a>')
