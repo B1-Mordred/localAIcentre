@@ -17,7 +17,7 @@ x-python-health: &python-health
 
 services:
   bootstrap:
-    image: python:3.12.14-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134
+    image: python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
     command: ["python", "/opt/b1/deploy/scripts/bootstrap.py", "--root", "${B1_DATA_ROOT:-/srv/b1-ai-hub}"]
     environment:
       B1_DATA_ROOT: ${B1_DATA_ROOT:-/srv/b1-ai-hub}
@@ -79,7 +79,7 @@ services:
       start_period: 5s
 
   gateway:
-    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     <<: *service-defaults
     security_opt: []
     cap_drop: []
@@ -127,7 +127,7 @@ services:
       start_period: 20s
 
   caddy-ca-export:
-    image: python:3.12.14-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134
+    image: python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
     <<: *service-defaults
     read_only: true
     cap_add:
@@ -434,6 +434,7 @@ services:
       test: ["CMD-SHELL", "python - <<'PY'\nimport urllib.request\nurllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)\nPY"]
 
   control-center:
+    image: b1-ai-hub/control-center:maint-20261224@sha256:3099e95691314a632de74028238e09ac79b213c9b5cfb656777eb22cdba41e73
     build:
       context: ./web/control-center
       network: host
@@ -455,6 +456,7 @@ services:
       start_period: 20s
 
   media-studio:
+    image: b1-ai-hub/media-studio:comfy-p40-20261224@sha256:099eb4b5ef0844d3888f6251b8b294fcaf29a70a91c1572abe49195e76258594
     build:
       context: ./web/media-studio
       network: host
@@ -476,6 +478,7 @@ services:
       start_period: 20s
 
   runtime-agent:
+    image: b1-ai-hub/runtime-agent:maint-20261224@sha256:eac35e46b532e8c03a8fd33ea652a8c75ceb4eae086a65da541767548047f0e8
     build:
       context: ./services/runtime-agent
     <<: *service-defaults
@@ -518,7 +521,7 @@ services:
       test: ["CMD", "python", "-m", "app.healthcheck"]
 
   tool-search:
-    image: searxng/searxng@sha256:5d6d903ab82afa56ee32792d477f36bc63d3e5ca04fcb6947e28a5cfd987fad3
+    image: searxng/searxng@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
     <<: *service-defaults
     read_only: true
     volumes:
@@ -538,7 +541,7 @@ services:
   # traffic is forced through tool-web-egress, whose destination ACL rejects
   # loopback, link-local, Docker, LAN, tailnet, and other non-public ranges.
   tool-firecrawl:
-    image: ghcr.io/firecrawl/firecrawl@sha256:1b9a8c673f4adf174f01ed377f434a09881af2e37a4f3a6fe5e1c8938c049c09
+    image: ghcr.io/firecrawl/firecrawl@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c
     <<: *service-defaults
     read_only: true
     environment:
@@ -588,14 +591,14 @@ services:
       tool-web-egress:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3002/v0/health/readiness >/dev/null"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3002/health/readiness >/dev/null"]
       interval: 20s
       timeout: 5s
       retries: 12
       start_period: 90s
 
   tool-firecrawl-playwright:
-    image: ghcr.io/firecrawl/playwright-service@sha256:150da5ef39e3aebc322c25f968506ea288042e3b4a5214ae38c18b58a3e941be
+    image: ghcr.io/firecrawl/playwright-service@sha256:937fd57c1f093a2117d40ce0493bee4c9743ecc37f79564653b67425750903d6
     restart: unless-stopped
     user: node
     security_opt:
@@ -629,7 +632,7 @@ services:
       start_period: 45s
 
   tool-firecrawl-redis:
-    image: redis:8.2.1-alpine@sha256:f887e6dacdcfa8e14af2f625fdf4474ff8c37dc36ce13b9e89e6e9a901f155ad
+    image: redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
     <<: *service-defaults
     read_only: true
     command: ["redis-server", "--save", "", "--appendonly", "no"]
@@ -643,7 +646,8 @@ services:
       start_period: 10s
 
   tool-firecrawl-rabbitmq:
-    image: rabbitmq:4.1.3-alpine@sha256:b529562dde42f1993a0013da03158bc8f6727582e6dd132f41ef218c94aaecd8
+    hostname: c13a26b9db72
+    image: rabbitmq:4.1.8-alpine@sha256:2a9fb5a6f038b482dda21de3adb25c250db2dcfbfdc489832071cf62309f93d6
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -669,7 +673,7 @@ services:
       start_period: 30s
 
   tool-firecrawl-postgres:
-    image: ghcr.io/firecrawl/nuq-postgres@sha256:4ca6718b2cef40404b046db5cd37ae45db3e44d1a5750c80522f3587a5b193d5
+    image: ghcr.io/firecrawl/nuq-postgres@sha256:c2e33ff3b8d462800132cb4d9d00ea0069fb046784a85b471293931386b35fc5
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -697,27 +701,26 @@ services:
       start_period: 30s
 
   tool-web-egress:
-    image: ubuntu/squid:6.13-25.04_beta@sha256:7e2987a8a2717fca698b76777c7ef286ef256b3cf9f3ce8b3f45b6b4306105bd
+    image: ubuntu/squid:7.2-26.04_stable@sha256:ce85cbfd7261f87b3679b2972e65e275cbf32676219b3bd01ba4039f1fb6fd44
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - SETGID
-      - SETUID
+    entrypoint: ["/usr/sbin/squid-gnutls"]
+    command: ["-NYC", "-f", "/etc/squid/squid.conf"]
     read_only: true
     volumes:
       - ./deploy/firecrawl/squid.conf:/etc/squid/squid.conf:ro
     tmpfs:
-      - /run:size=16m,nosuid,nodev
-      - /var/log/squid:size=32m,uid=13,gid=13,mode=0750,noexec,nosuid,nodev
-      - /var/spool/squid:size=32m,uid=13,gid=13,mode=0750,noexec,nosuid,nodev
+      - /run:size=16m,uid=584792,gid=584792,mode=0750,nosuid,nodev
+      - /var/log/squid:size=32m,uid=584792,gid=584792,mode=0750,noexec,nosuid,nodev
+      - /var/spool/squid:size=32m,uid=584792,gid=584792,mode=0750,noexec,nosuid,nodev
     networks:
       - web-fetch
       - egress
     healthcheck:
-      test: ["CMD-SHELL", "squid -k parse -f /etc/squid/squid.conf >/dev/null 2>&1"]
+      test: ["CMD", "/usr/sbin/squid-gnutls", "-k", "check", "-f", "/etc/squid/squid.conf"]
       interval: 20s
       timeout: 5s
       retries: 5
@@ -790,6 +793,7 @@ services:
       test: ["CMD-SHELL", "python - <<'PY'\nimport urllib.request\nurllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)\nPY"]
 
   lipsync:
+    image: b1-ai-hub/lipsync:maint-20261224@sha256:ba6664abd8143ef79913e92d7f8074cdc64fb5a3cff6ce068af8e9810ee3fda8
     build:
       context: ./services/lipsync
     <<: *service-defaults
@@ -823,6 +827,7 @@ services:
       test: ["CMD-SHELL", "python - <<'PY'\nimport urllib.request\nurllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)\nPY"]
 
   audio-cpu:
+    image: b1-ai-hub/audio-cpu:maint-20261224@sha256:b0806df467b918c6a856504dbf5b6b7714cb23f95827c9c700c8717bdf929ce7
     build:
       context: ./services/audio-cpu
       args:
@@ -841,7 +846,7 @@ services:
       B1_CPU_STT_ENGINE: ${B1_CPU_STT_ENGINE:-}
       B1_CPU_AUDIO_ENABLE_PLACEHOLDER: ${B1_CPU_AUDIO_ENABLE_PLACEHOLDER:-true}
       B1_AUDIO_CPU_RUNTIME_VERSION: ${B1_AUDIO_CPU_RUNTIME_VERSION:-b1-audio-cpu/v0.1.0-b1}
-      B1_AUDIO_CPU_BASE_IMAGE: ${B1_AUDIO_CPU_BASE_IMAGE:-python:3.12.14-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134}
+      B1_AUDIO_CPU_BASE_IMAGE: ${B1_AUDIO_CPU_BASE_IMAGE:-python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2}
       B1_AUDIO_CPU_PIPER_RELEASE: ${B1_PIPER_RELEASE:-2023.11.14-2}
       B1_AUDIO_CPU_PIPER_ASSET: ${B1_PIPER_ASSET:-piper_linux_x86_64.tar.gz}
       B1_AUDIO_CPU_PIPER_SHA256: ${B1_PIPER_SHA256:-a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992}
@@ -881,6 +886,7 @@ services:
       test: ["CMD-SHELL", "python - <<'PY'\nimport urllib.request\nurllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)\nPY"]
 
   artifact-server:
+    image: b1-ai-hub/artifact-server:maint-20261224@sha256:3560122b33862f79257b244274b8e8a720210eb707ed1532a11726fc06520c3c
     build:
       context: ./services/artifact-server
     <<: *service-defaults
@@ -901,7 +907,7 @@ services:
       test: ["CMD-SHELL", "python - <<'PY'\nimport urllib.request\nurllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)\nPY"]
 
   postgres:
-    image: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -934,7 +940,7 @@ services:
       start_period: 30s
 
   redis:
-    image: redis:7.4.5-bookworm@sha256:90e7a336d044f1abc9e9dbc05d65566850896d11453bbd1dd0fb7e5059f0e8fb
+    image: redis:7.4.12-bookworm@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

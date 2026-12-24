@@ -2727,7 +2727,7 @@ class AcceptanceReportTests(unittest.TestCase):
             self.assertIn("## Database Model-Smoke Coverage", markdown)
             self.assertIn("RTX 3060 GPU acceptance", markdown)
             self.assertIn("chat-default", markdown)
-            self.assertIn("caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d", markdown)
+            self.assertIn("caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0", markdown)
             self.assertIn("localai/localai:v4.7.1-gpu-nvidia-cuda-12@sha256:b55bba84712cb1893cd59faf9ebb55fc4fd15a36df698c30a51a8ba62720b973", markdown)
             self.assertIn("59afc3984868289f808d02fa5cd180edfb2de240", markdown)
             self.assertIn("d901d1e20f6a238830abff268ae5d8d60448b34b7ef0e65d9f0f88a10f1ee083", markdown)
@@ -2880,7 +2880,7 @@ class AcceptanceReportTests(unittest.TestCase):
         }
         self.assertEqual(
             compose[("compose.yaml", "gateway")],
-            "caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d",
+            "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
         )
         self.assertEqual(
             compose[("compose.production-comfyui.yaml", "comfyui")],
@@ -2916,7 +2916,7 @@ class AcceptanceReportTests(unittest.TestCase):
         )
         self.assertEqual(
             bases[("services/mock-runtime/Dockerfile", "mock-runtime", "final")],
-            "python:3.12.14-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134",
+            "python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
         )
 
         repository_runtimes = {item["runtime"]: item for item in repository["runtime_sources"]}

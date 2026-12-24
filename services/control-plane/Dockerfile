@@ -1,6 +1,6 @@
-FROM postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3 AS postgres-client
+FROM postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8 AS postgres-client
 
-FROM python:3.12.14-slim-bookworm@sha256:a116514e19457bcb7af7efe9c3dd0b9b71e85b317694e7882a1c52aa15a78134
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -20,8 +20,8 @@ RUN apt-get update \
 COPY --from=postgres-client /usr/lib/postgresql/17/bin/pg_dump /usr/local/bin/pg_dump
 COPY --from=postgres-client /usr/lib/postgresql/17/bin/pg_restore /usr/local/bin/pg_restore
 
-RUN pg_dump --version | grep -F "pg_dump (PostgreSQL) 17.6" \
-    && pg_restore --version | grep -F "pg_restore (PostgreSQL) 17.6"
+RUN pg_dump --version | grep -F "pg_dump (PostgreSQL) 17.12" \
+    && pg_restore --version | grep -F "pg_restore (PostgreSQL) 17.12"
 
 RUN groupadd --system b1 && useradd --system --gid b1 --home /app b1
 
