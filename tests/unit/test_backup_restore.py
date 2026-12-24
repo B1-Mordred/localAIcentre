@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +73,20 @@ class BackupRestoreTests(unittest.TestCase):
         (root / "models" / "tts" / "custom.bin").write_bytes(b"custom")
         (root / "cache").mkdir()
         (root / "cache" / "temp").write_text("skip", encoding="utf-8")
+
+    def test_private_backups_are_not_read_or_selected_for_retention(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private = root / "old-stack-private"
+            private.mkdir()
+            (private / "manifest.json").touch()
+            (root / "alias").symlink_to(private, target_is_directory=True)
+            with patch.object(Path, "read_text", side_effect=PermissionError()):
+                entries = control_plane_backup_restore.list_backups(root)
+                valid, invalid = control_plane_backup_restore.backup_retention_entries(root)
+            self.assertEqual({row["name"] for row in entries if row.get("status") == "invalid"}, {"old-stack-private", "alias"})
+            self.assertEqual(valid, [])
+            self.assertEqual(len(invalid), 2)
 
     def test_backup_creates_archive_manifest_and_excludes_redownloadable_blobs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

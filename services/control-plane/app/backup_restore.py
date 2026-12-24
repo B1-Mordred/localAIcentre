@@ -572,11 +572,18 @@ def create_backup(
 
 def load_manifest(backup_dir: Path) -> dict[str, Any]:
     manifest_path = backup_dir / "manifest.json"
-    if not manifest_path.is_file():
-        raise BackupError("backup manifest not found")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("format") != BACKUP_FORMAT:
+    try:
+        if backup_dir.is_symlink() or manifest_path.is_symlink():
+            raise BackupError("backup manifest must not be a symlink")
+        if not manifest_path.is_file():
+            raise BackupError("backup manifest not found")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BackupError("backup manifest is unreadable") from exc
+    if not isinstance(manifest, dict) or manifest.get("format") != BACKUP_FORMAT:
         raise BackupError("unsupported backup format")
+    if not isinstance(manifest.get("files", []), list) or not isinstance(manifest.get("created_at", ""), str):
+        raise BackupError("invalid backup manifest metadata")
     return manifest
 
 
