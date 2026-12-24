@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from starlette.responses import Response
 
-from . import database
+from . import database, gpu_devices
 
 TERMINAL = frozenset({"finished", "failed", "expired"})
 RECENT = deque(maxlen=256)
@@ -167,7 +167,7 @@ async def operate(*, owner, acquisition_id, operation, epoch, ttl, runtime, mode
             if operation == "renew":
                 raise LeaseConflict("agent_run_lease_missing")
             # Another acquisition nonce may still own the same process/model ID.
-            current = await database.get_scheduler_owner()
+            current = await database.get_scheduler_owner(gpu_devices.group_of(owner))
             if (current and current["owner"] == owner
                     and current["lease_expires_at"] > datetime.now(UTC)):
                 raise LeaseConflict("agent_run_acquisition_active")

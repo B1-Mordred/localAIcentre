@@ -43,6 +43,8 @@ type BenchmarkJudgePolicy = { secret_name?: string | null; top_models?: string[]
 type BenchmarkReviewPair = { blind_token: string; case_id: string; result_a_id: string; result_b_id: string; a: Record<string, unknown>; b: Record<string, unknown> };
 
 type SchedulerLease = {
+  active?: boolean | null;
+  state?: string;
   owner?: string;
   lease_expires_at?: string;
   acquired?: boolean;
@@ -79,6 +81,7 @@ type AdminStatus = {
   gpu_default_idle_timeout_seconds?: number;
   runtimes: RuntimeMap;
   scheduler_lease?: SchedulerLease | null;
+  scheduler_leases?: Record<string, SchedulerLease | null>;
   runtime_states?: RuntimeState[];
   queue?: { state: string; count: number }[];
 };
@@ -2229,9 +2232,7 @@ function modelSmokeHookProofLine(hook?: ModelSmokeHookProof | null): string {
 
 function Dashboard({ status, metrics }: { status: AdminStatus | null; metrics: AdminMetrics | null }) {
   const policy: Partial<ResourcePolicyValues> = status?.resource_policy ?? {};
-  const lease = status?.scheduler_lease;
-  const leaseOwner = lease?.owner ?? "idle";
-  const leaseDetail = lease?.lease_expires_at ? `expires ${new Date(lease.lease_expires_at).toLocaleTimeString()}` : "one pipeline policy active";
+  const leases = status?.scheduler_leases ?? { "b1-gpu": status?.scheduler_lease, "p40-gpu": undefined };
   const queueByState = metrics?.queue.by_state ?? Object.fromEntries((status?.queue ?? []).map((item) => [item.state, item.count]));
   const queuedTotal = metrics?.queue.depth_total ?? ((queueByState.created ?? 0) + (queueByState.validated ?? 0) + (queueByState.queued ?? 0) + (queueByState.waiting_for_gpu ?? 0));
   const activeTotal = metrics?.queue.active_total ?? ((queueByState.unloading ?? 0) + (queueByState.verifying_vram ?? 0) + (queueByState.loading ?? 0) + (queueByState.warming ?? 0) + (queueByState.running ?? 0) + (queueByState.saving ?? 0) + (queueByState.cancelling ?? 0));
@@ -2259,7 +2260,11 @@ function Dashboard({ status, metrics }: { status: AdminStatus | null; metrics: A
       <section className="panel wide">
         <SectionTitle icon={<Activity size={18} />} title="Dashboard" />
         <div className="metrics">
-          <Metric label="GPU lease" value={leaseOwner} detail={leaseDetail} />
+          {Object.entries(leases).map(([group, lease]) => (
+            <Metric key={group} label={group === "p40-gpu" ? "P40 GPU lease" : "B1 GPU lease"}
+              value={lease === undefined ? "unavailable" : lease?.active ? "busy" : lease?.state === "mirror_missing_or_mismatched" ? "check lock" : "idle"}
+              detail={lease?.active ? `${lease.owner ?? "reserved"} · until ${lease.lease_expires_at ? new Date(lease.lease_expires_at).toLocaleTimeString() : "unknown"}` : "one job per GPU"} />
+          ))}
           <Metric label="GPU memory" value={gpu?.available ? `${formatGibFromMib(gpu.memory_used_mib)} / ${formatGibFromMib(gpu.memory_total_mib)}` : "unavailable"} detail={gpuDetail} />
           <Metric label="Queue depth" value={formatCount(queuedTotal)} detail={`${formatCount(activeTotal)} active, oldest wait ${formatSeconds(metrics?.queue.oldest_wait_seconds)}`} />
           <Metric label="Jobs last hour" value={`${formatCount(metrics?.jobs.completed_last_hour)} done`} detail={`${formatCount(metrics?.jobs.failed_last_hour)} failed, ${formatCount(metrics?.jobs.recovery_required_last_hour)} recovery, ${formatCount(metrics?.jobs.cancelled_last_hour)} cancelled`} />
@@ -4462,7 +4467,7 @@ function JobReproducibilitySummary({ job }: { job: JobRecord }) {
 function Jobs() {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [reservations, setReservations] = useState<RuntimeReservationRecord[]>([]);
-  const [schedulerLease, setSchedulerLease] = useState<SchedulerLease | null>(null);
+  const [schedulerLeases, setSchedulerLeases] = useState<Record<string, SchedulerLease | null>>({});
   const [selected, setSelected] = useState<JobRecord | null>(null);
   const [stateFilter, setStateFilter] = useState("");
   const [runtimeFilter, setRuntimeFilter] = useState("");
@@ -4506,11 +4511,11 @@ function Jobs() {
     if (ownerFilter.trim()) params.set("owner_id", ownerFilter.trim());
     Promise.all([
       apiJson<{ object: string; data: RuntimeReservationRecord[] }>(`/admin/runtime-reservations?${params.toString()}`),
-      apiJson<{ lease?: SchedulerLease | null }>(`/admin/scheduler/lease`)
+      apiJson<{ lease?: SchedulerLease | null; leases?: Record<string, SchedulerLease | null> }>(`/admin/scheduler/lease`)
     ])
       .then(([reservationPayload, leasePayload]) => {
         setReservations(reservationPayload.data ?? []);
-        setSchedulerLease(leasePayload.lease ?? null);
+        setSchedulerLeases(leasePayload.leases ?? { "b1-gpu": leasePayload.lease ?? null });
       })
       .catch((error: Error) => setMessage(error.message));
   };
@@ -4649,10 +4654,12 @@ function Jobs() {
         <button title="Create runtime reservation" type="submit" disabled={busy || !reservationRuntime.trim() || !reservationModel.trim()}><Upload size={16} />Reserve</button>
         <button title="Refresh reservations" type="button" onClick={loadReservations} disabled={busy}><RefreshCw size={16} />Refresh</button>
       </form>
-      <div className="one-time-key">
-        <strong>GPU lease {schedulerLease?.owner ?? "idle"}</strong>
-        <small>{schedulerLease?.lease_expires_at ? `expires ${new Date(schedulerLease.lease_expires_at).toLocaleString()}` : "no active scheduler owner recorded"}</small>
-      </div>
+      {Object.entries(schedulerLeases).map(([group, lease]) => (
+        <div className="one-time-key" key={group}>
+          <strong>{group === "p40-gpu" ? "P40" : "B1"} GPU lease · {lease?.active ? lease.owner : lease?.state === "mirror_missing_or_mismatched" ? "check lock" : "idle"}</strong>
+          <small>{lease?.active && lease.lease_expires_at ? `expires ${new Date(lease.lease_expires_at).toLocaleString()}` : "no confirmed active scheduler owner"}</small>
+        </div>
+      ))}
       <table>
         <thead><tr><th>Reservation</th><th>Status</th><th>Runtime</th><th>Model</th><th>Expires</th><th>Actions</th></tr></thead>
         <tbody>

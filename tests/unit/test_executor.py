@@ -102,9 +102,9 @@ class FakeDatabase:
         self.encrypted_secrets: dict[str, dict[str, Any]] = {}
 
     async def acquire_scheduler_owner(self, owner: str, ttl_seconds: int) -> dict[str, Any]:
-        return {"owner": owner, "ttl_seconds": ttl_seconds, "acquired": self.lease_acquired}
+        return {"owner": owner, "ttl_seconds": ttl_seconds, "epoch": 7, "acquired": self.lease_acquired}
 
-    async def release_scheduler_owner(self, owner: str) -> dict[str, Any]:
+    async def release_scheduler_owner(self, owner: str, expected_epoch: int | None = None) -> dict[str, Any]:
         self.releases.append(owner)
         return {"owner": owner, "released": True}
 
@@ -227,13 +227,14 @@ class ExecutorTests(unittest.TestCase):
     def test_gpu_runner_does_not_claim_new_media_while_interactive_chat_waits(self) -> None:
         fake = FakeDatabase(runtime="lan-p40-media")
 
-        async def has_interactive_gpu_waiter() -> bool:
+        async def has_interactive_gpu_waiter(device_group: str) -> bool:
+            self.assertEqual(device_group, 'p40-gpu')
             return True
 
         fake.has_interactive_gpu_waiter = has_interactive_gpu_waiter  # type: ignore[attr-defined]
         self.patch_database(fake)
         with tempfile.TemporaryDirectory() as tmp:
-            runner = executor.GpuJobRunner(Path(tmp))
+            runner = executor.GpuJobRunner(Path(tmp), device_group="p40-gpu")
             processed = asyncio.run(runner.run_once())
 
         self.assertFalse(processed)
@@ -1604,7 +1605,7 @@ class ExecutorTests(unittest.TestCase):
             processed = asyncio.run(runner.run_once())
 
         self.assertTrue(processed)
-        self.assertEqual(fake.claims[0]["runtime_names"], executor.GPU_RUNTIMES)
+        self.assertEqual(fake.claims[0]["runtime_names"], list(executor.gpu_devices.LOCAL_RUNTIMES))
         self.assertEqual([path for path, _ in runner.posts], ["/v1/runtime-actions/localai/unload"])
         self.assertIn("idle timeout expired", runner.posts[0][1]["reason"])
         self.assertEqual(fake.runtime_states["localai"]["status"], "unload_ok")
@@ -1632,6 +1633,7 @@ class ExecutorTests(unittest.TestCase):
             def __init__(self, artifact_root: Path) -> None:
                 super().__init__(
                     artifact_root,
+                    device_group="p40-gpu",
                     runtime_urls={"lan-p40-media": "https://worker.example"},
                     default_idle_timeout_seconds=60,
                 )

@@ -93,7 +93,8 @@ class FaceFusionRuntimeTests(unittest.TestCase):
         self.assertEqual(main.validated_facefusion_worker_url(), "https://p40-worker.test:9443/facefusion")
 
     def test_touch_rejects_different_scheduler_owner(self) -> None:
-        async def get_scheduler_owner() -> dict[str, Any]:
+        async def get_scheduler_owner(device_group: str) -> dict[str, Any]:
+            self.assertEqual(device_group, "p40-gpu")
             return {
                 "id": "gpu",
                 "owner": "other-runtime",

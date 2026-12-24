@@ -123,7 +123,8 @@ class PinokioRuntimeTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 503)
 
     def test_touch_rejects_a_different_scheduler_owner(self) -> None:
-        async def get_scheduler_owner() -> dict[str, Any]:
+        async def get_scheduler_owner(device_group: str) -> dict[str, Any]:
+            self.assertEqual(device_group, "p40-gpu")
             return {
                 "id": "gpu",
                 "owner": "other-runtime",

@@ -15,7 +15,7 @@ import shutil
 import ssl
 import stat
 import uuid
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -39,7 +39,7 @@ from . import admission
 from . import acceptance
 from . import comfyui_native
 from .workflows import check_comfy_graph, required_comfy_runtime
-from . import database
+from . import database, gpu_devices
 from . import agent_run_lifecycle
 from . import artifact_retention
 from . import audit as audit_policy
@@ -118,6 +118,7 @@ job_runner_tasks: list[asyncio.Task[None]] = []
 control_plane_started_at: datetime | None = None
 comfyui_native_prompt_resume: dict[str, Any] | None = None
 backup_operation_lock = asyncio.Lock()
+model_publication_lock = asyncio.Lock()
 current_request: contextvars.ContextVar[Request | None] = contextvars.ContextVar("b1_current_request", default=None)
 @dataclass
 class ToolLoopLease:
@@ -666,6 +667,7 @@ class ModelBlobQuarantineRequest(BaseModel):
 
 
 class SchedulerLeaseRequest(BaseModel):
+    device_group: Literal["b1-gpu", "p40-gpu"] = gpu_devices.B1
     owner: str = Field(min_length=1, max_length=128)
     ttl_seconds: int = Field(default=30, ge=5, le=300)
 
@@ -1611,7 +1613,7 @@ async def enforce_gpu_hardware_admission(resolution: RuntimeResolution | None) -
         return
     if settings.runtime_deployment_mode != "production":
         return
-    if resolution.runtime in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
+    if resolution.runtime in LAN_MANAGED_GPU_RUNTIMES:
         # The dedicated runner validates the remote P40 through its authenticated
         # metrics hook. Main-appliance VRAM policy does not describe that GPU.
         return
@@ -2379,7 +2381,7 @@ def pinokio_forwarded_cookie_header(raw_cookie: str | None) -> str | None:
 
 def pinokio_scheduler_owner(auth: AuthContext) -> str:
     identity = "\0".join((auth.subject_id, auth.session_id or auth.key_prefix or "bearer", PINOKIO_RUNTIME))
-    return "pinokio-session-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return gpu_devices.LeaseOwner.for_runtime("pinokio-session-" + hashlib.sha256(identity.encode("utf-8")).hexdigest(), PINOKIO_RUNTIME)
 
 
 def pinokio_resolution() -> RuntimeResolution:
@@ -2447,7 +2449,7 @@ async def pinokio_worker_status() -> dict[str, Any] | None:
 
 async def pinokio_session_public_status(auth: AuthContext) -> dict[str, Any]:
     owner = pinokio_scheduler_owner(auth)
-    lease = scheduler_lease_view(await database.get_scheduler_owner())
+    lease = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
     owned = bool(lease and lease.get("active") is True and lease.get("owner") == owner)
     worker: dict[str, Any] | None = None
     configuration_error: str | None = None
@@ -2531,7 +2533,7 @@ async def prepare_pinokio_session(auth: AuthContext) -> dict[str, Any]:
 async def touch_pinokio_session(auth: AuthContext, *, force: bool = False) -> dict[str, Any]:
     owner = pinokio_scheduler_owner(auth)
     async with pinokio_runtime_heartbeat_lock:
-        current = scheduler_lease_view(await database.get_scheduler_owner())
+        current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
         if not current or current.get("active") is not True or current.get("owner") != owner:
             raise pinokio_lease_conflict(current)
         now = monotonic()
@@ -2550,7 +2552,7 @@ async def touch_pinokio_session(auth: AuthContext, *, force: bool = False) -> di
 
 async def stop_pinokio_session(auth: AuthContext) -> dict[str, Any]:
     owner = pinokio_scheduler_owner(auth)
-    current = scheduler_lease_view(await database.get_scheduler_owner())
+    current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
     if current and current.get("active") is True and current.get("owner") != owner:
         raise pinokio_lease_conflict(current)
     lease = await database.acquire_scheduler_owner(owner, settings.pinokio_session_lease_ttl_seconds)
@@ -2831,7 +2833,7 @@ def facefusion_same_origin_mutation(request: Request) -> bool:
 
 def facefusion_scheduler_owner(auth: AuthContext) -> str:
     identity = "\0".join((auth.subject_id, auth.session_id or auth.key_prefix or "bearer", FACEFUSION_RUNTIME))
-    return "facefusion-session-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return gpu_devices.LeaseOwner.for_runtime("facefusion-session-" + hashlib.sha256(identity.encode("utf-8")).hexdigest(), FACEFUSION_RUNTIME)
 
 
 def facefusion_resolution() -> RuntimeResolution:
@@ -2898,7 +2900,7 @@ async def facefusion_worker_status() -> dict[str, Any] | None:
 
 async def facefusion_session_public_status(auth: AuthContext) -> dict[str, Any]:
     owner = facefusion_scheduler_owner(auth)
-    lease = scheduler_lease_view(await database.get_scheduler_owner())
+    lease = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
     owned = bool(lease and lease.get("active") is True and lease.get("owner") == owner)
     worker: dict[str, Any] | None = None
     configuration_error: str | None = None
@@ -2940,7 +2942,7 @@ async def prepare_facefusion_session(auth: AuthContext) -> dict[str, Any]:
 async def _start_facefusion_session(auth: AuthContext) -> dict[str, Any]:
     validated_facefusion_worker_url()
     owner = facefusion_scheduler_owner(auth)
-    current = scheduler_lease_view(await database.get_scheduler_owner())
+    current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
     if current and current.get("active") is True and current.get("owner") == owner:
         # A duplicate Start must not run VRAM recovery against its own render.
         await renew_facefusion_session(current, render_only=False)
@@ -2973,7 +2975,7 @@ async def _start_facefusion_session(auth: AuthContext) -> dict[str, Any]:
 async def touch_facefusion_session(auth: AuthContext, *, force: bool = False) -> dict[str, Any]:
     owner = facefusion_scheduler_owner(auth)
     async with facefusion_runtime_heartbeat_lock:
-        current = scheduler_lease_view(await database.get_scheduler_owner())
+        current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
         if not current or current.get("active") is not True or current.get("owner") != owner:
             raise facefusion_lease_conflict(current)
         now = monotonic()
@@ -3021,7 +3023,7 @@ async def renew_facefusion_session(current: dict[str, Any], *, render_only: bool
 
 async def facefusion_render_tick() -> None:
     async with facefusion_runtime_heartbeat_lock:
-        current = scheduler_lease_view(await database.get_scheduler_owner())
+        current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
         if not current or current.get("active") is not True:
             facefusion_runtime_heartbeat_last.clear()
             return
@@ -3051,7 +3053,7 @@ async def stop_facefusion_session(auth: AuthContext) -> dict[str, Any]:
 
 async def _stop_facefusion_session(auth: AuthContext) -> dict[str, Any]:
     owner = facefusion_scheduler_owner(auth)
-    current = scheduler_lease_view(await database.get_scheduler_owner())
+    current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.P40))
     if current and current.get("active") is True and current.get("owner") != owner:
         raise facefusion_lease_conflict(current)
     lease = await database.acquire_scheduler_owner(owner, settings.facefusion_session_lease_ttl_seconds)
@@ -3672,6 +3674,8 @@ def runtime_registry_snapshot() -> RuntimeRegistry:
     if runtime_registry is None:
         runtime_registry = build_runtime_registry(
             localai_url=settings.localai_url,
+            strata_url=settings.strata_url,
+            strata_token=settings.strata_token,
             lan_localai_worker_url=settings.lan_localai_worker_url,
             lan_localai_worker_hostname=settings.lan_localai_worker_hostname,
             lan_localai_worker_allowed_cidrs=settings.lan_localai_worker_allowed_cidrs,
@@ -4961,7 +4965,7 @@ async def require_gpu_scheduler_admission(
                 },
                 headers={"Retry-After": "60"},
             )
-    gate = await database.runtime_reservation_gate(owner_id or "", resolution.runtime, resolution.resolved_model_version, GPU_RUNTIMES)
+    gate = await database.runtime_reservation_gate(owner_id or "", resolution.runtime, resolution.resolved_model_version, gpu_devices.peers(resolution.runtime))
     if not gate.get("allowed"):
         active = gate.get("active_reservation") or {}
         raise HTTPException(
@@ -5001,7 +5005,7 @@ def agent_run_scheduler_owner(
     identity = "\0".join(
         (owner_id, run_id, resolution.runtime, resolution.public_alias)
     )
-    return "agent-run-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return gpu_devices.LeaseOwner.for_runtime("agent-run-" + hashlib.sha256(identity.encode("utf-8")).hexdigest(), resolution.runtime)
 
 
 def agent_run_heartbeat_seconds() -> int:
@@ -5020,7 +5024,7 @@ async def require_active_agent_run_lease(
     if not resolution.requires_gpu:
         raise HTTPException(status_code=422, detail="agent-run leases apply only to managed GPU models")
     expected_owner = agent_run_scheduler_owner(auth.subject_id, run_id, resolution)
-    current = scheduler_lease_view(await database.get_scheduler_owner())
+    current = scheduler_lease_view(await database.get_scheduler_owner(gpu_devices.group_of(expected_owner)))
     if (
         not isinstance(current, dict)
         or current.get("active") is not True
@@ -5050,7 +5054,7 @@ async def acquire_inference_lease(
     if not resolution.requires_gpu:
         return None
     await require_gpu_scheduler_admission(resolution, owner_id)
-    owner = f"sync-{operation}-{uuid.uuid4().hex}"
+    owner = gpu_devices.LeaseOwner.for_runtime(f"sync-{operation}-{uuid.uuid4().hex}", resolution.runtime)
     if owner_id == OPEN_WEBUI_CLIENT_ID and operation in {"chat", "chat-tool-loop"}:
         wait_seconds = OPEN_WEBUI_CHAT_LEASE_WAIT_SECONDS
     elif operation in {"chat", "chat-tool-loop", "responses"}:
@@ -5190,10 +5194,21 @@ def scheduler_lease_view(
     return public
 
 
+async def scheduler_lease_snapshot() -> dict[str, Any]:
+    """Expose both devices; legacy consumers see the first live lease, or idle B1."""
+    leases = {
+        group: scheduler_lease_view(await database.get_scheduler_owner(group))
+        for group in gpu_devices.GROUPS
+    }
+    selected = next((lease for lease in leases.values() if lease and lease.get("active")), leases[gpu_devices.B1])
+    return {"scheduler_lease": selected, "scheduler_leases": leases}
+
+
 def scheduler_runtime_urls() -> dict[str, str]:
     p40_media_url = settings.lan_p40_media_url.rstrip("/")
     return {
         "localai": settings.localai_url,
+        **({"strata": settings.strata_url} if settings.strata_url else {}),
         "lan-localai-worker": settings.lan_localai_worker_url,
         "lan-deepseek-worker": settings.lan_deepseek_worker_url,
         "lan-qwen-worker": settings.lan_qwen_worker_url,
@@ -5218,6 +5233,7 @@ def runtime_control_runner(lease_ttl_seconds: int | None = None) -> GpuJobRunner
         runtime_agent_tls_client_key_file=settings.runtime_agent_tls_client_key_file,
         runtime_agent_tls_verify=settings.runtime_agent_tls_verify,
         runtime_control_token=settings.runtime_control_token,
+        strata_token=settings.strata_token,
         reserve_vram_gib=settings.gpu_reserve_vram_gib,
         default_idle_timeout_seconds=settings.gpu_default_idle_timeout_seconds,
         runtime_urls=scheduler_runtime_urls(),
@@ -8001,7 +8017,7 @@ def preserve_laguna_tool_loop_reasoning(
 
 def supports_context_budget(resolution: RuntimeResolution) -> bool:
     return settings.context_budget_enabled and (
-        resolution.runtime in {"lan-deepseek-worker", "lan-qwen-worker"}
+        resolution.runtime in {"strata", "lan-deepseek-worker", "lan-qwen-worker"}
         or resolution.runtime == "lan-localai-worker"
         and resolution.model_id.startswith("b1-poolside-laguna-")
     )
@@ -8201,6 +8217,41 @@ async def wait_for_sync_runtime_request_drain(
     return False
 
 
+class StreamLeaseLost(Exception):
+    """The stream must stop: it can no longer prove ownership of its device."""
+
+
+async def watch_stream_lease(owner: str, interval: float) -> None:
+    """Independent of upstream traffic, including long prompt processing and silent headers."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            if not await asyncio.wait_for(renew_inference_lease(owner), timeout=interval):
+                return
+        except Exception:
+            return  # A failed check is not authorization to continue.
+
+
+async def stream_progress(awaitable: Any, watcher: asyncio.Task | None, superseded: asyncio.Task | None) -> Any:
+    if watcher is None and superseded is None:
+        return await awaitable
+    progress = asyncio.ensure_future(awaitable)
+    try:
+        done, _ = await asyncio.wait({task for task in (progress, watcher, superseded) if task is not None},
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if watcher in done:
+            raise StreamLeaseLost()
+        if superseded in done:
+            raise OpenWebUIStreamSuperseded()
+        return progress.result()
+    finally:
+        if not progress.done():
+            progress.cancel()
+            await asyncio.gather(progress, return_exceptions=True)
+        elif not progress.cancelled():
+            progress.exception()  # Retrieve simultaneous failures after supersession or lease loss.
+
+
 @inference_diagnostics.observe
 async def call_openai_runtime_stream(
     path: str,
@@ -8268,10 +8319,15 @@ async def call_openai_runtime_stream(
     finalized = False
     finalize_lock = asyncio.Lock()
 
-    async def finalize_stream(*, cancel_runtime: bool = False) -> None:
+    async def finalize_stream(*, cancel_runtime: bool = False, lost: bool = False) -> None:
         nonlocal finalized
         async with finalize_lock:
             if finalized:
+                return
+            lost = lost or (watcher is not None and watcher.done() and not watcher.cancelled())
+            await stop_watchers()
+            if lost:
+                finalized = True
                 return
             if cancel_runtime and prepared:
                 # A disconnected tool/agent response is not the end of its run.
@@ -8291,15 +8347,25 @@ async def call_openai_runtime_stream(
                 await release_inference_lease(owner)
             finalized = True
 
-    async def shielded_finalize_stream(*, cancel_runtime: bool = False) -> None:
+    async def shielded_finalize_stream(*, cancel_runtime: bool = False, lost: bool = False) -> None:
         # Starlette cancels the response task when the downstream client closes.
         # Keep runtime cancellation and lease release alive inside that cancel
-        # scope so an abandoned stream cannot retain the global GPU lease.
+        # scope so an abandoned stream cannot retain the device lease.
         with anyio.CancelScope(shield=True):
-            await finalize_stream(cancel_runtime=cancel_runtime)
+            await finalize_stream(cancel_runtime=cancel_runtime, lost=lost)
+
+    watcher: asyncio.Task | None = None
+    superseded: asyncio.Task | None = None
+
+    async def stop_watchers() -> None:
+        tasks = [task for task in (watcher, superseded) if task is not None]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def chunks():
-        last_renewed = datetime.now(tz=UTC)
+        nonlocal watcher, superseded
         renew_interval = max(15, min(60, settings.sync_inference_lease_ttl_seconds // 3))
         completed = False
         try:
@@ -8308,19 +8374,26 @@ async def call_openai_runtime_stream(
                 yield open_webui_status_sse("Previous response superseded by your newer message", done=True)
                 yield "data: [DONE]\n\n"
                 return
+            if owner is not None:
+                watcher = asyncio.create_task(watch_stream_lease(owner, renew_interval))
+            if supersede_requested is not None:
+                superseded = asyncio.create_task(supersede_requested.wait())
             async with httpx.AsyncClient(timeout=None, **adapter.httpx_client_kwargs()) as client:
                 for attempt in range(6):
                     deferred_terminal_chunks: list[bytes | str] = []
                     deferred_cancel_runtime = False
                     try:
                         stream_headers = {"Accept": "text/event-stream", **adapter.request_headers()}
-                        async with client.stream("POST", adapter.openai_url(path), json=forwarded, headers=stream_headers) as response:
+                        async with AsyncExitStack() as stack:
+                            opening = stack.enter_async_context(client.stream(
+                                "POST", adapter.openai_url(path), json=forwarded, headers=stream_headers))
+                            response = await stream_progress(opening, watcher, superseded)
                             if response.status_code in {502, 503, 504} and resolution.runtime in {"localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"} and attempt < 5:
-                                await response.aread()
+                                await stream_progress(response.aread(), watcher, superseded)
                                 await asyncio.sleep(0.5 * (2**attempt))
                                 continue
                             if response.status_code >= 400:
-                                body = (await response.aread()).decode("utf-8", errors="replace")
+                                body = (await stream_progress(response.aread(), watcher, superseded)).decode("utf-8", errors="replace")
                                 error = {
                                     "error": {
                                         "message": body[:1000],
@@ -8340,58 +8413,11 @@ async def call_openai_runtime_stream(
                                 upstream_chunks = response.aiter_bytes().__aiter__()
                                 terminal_tail = b""
                                 while True:
-                                    if supersede_requested is None:
-                                        try:
-                                            chunk = await anext(upstream_chunks)
-                                        except StopAsyncIteration:
-                                            break
-                                    else:
-                                        next_chunk = asyncio.create_task(anext(upstream_chunks))
-                                        superseded = asyncio.create_task(supersede_requested.wait())
-                                        try:
-                                            done, _pending = await asyncio.wait(
-                                                {next_chunk, superseded},
-                                                return_when=asyncio.FIRST_COMPLETED,
-                                            )
-                                            if superseded in done and supersede_requested.is_set():
-                                                deferred_terminal_chunks = [
-                                                    open_webui_status_sse(
-                                                        "Previous response superseded by your newer message",
-                                                        done=True,
-                                                    ),
-                                                    "data: [DONE]\n\n",
-                                                ]
-                                                deferred_cancel_runtime = True
-                                                break
-                                            try:
-                                                chunk = next_chunk.result()
-                                            except StopAsyncIteration:
-                                                break
-                                        finally:
-                                            for pending_task in (next_chunk, superseded):
-                                                if not pending_task.done():
-                                                    pending_task.cancel()
-                                            await asyncio.gather(next_chunk, superseded, return_exceptions=True)
+                                    try:
+                                        chunk = await stream_progress(anext(upstream_chunks), watcher, superseded)
+                                    except StopAsyncIteration:
+                                        break
                                     if chunk:
-                                        now = datetime.now(tz=UTC)
-                                        if owner is not None and (now - last_renewed).total_seconds() >= renew_interval:
-                                            if not await renew_inference_lease(owner):
-                                                lease_error = {
-                                                    "error": {
-                                                        "message": "GPU scheduler lease was lost during streaming response",
-                                                        "type": "scheduler_lease_lost",
-                                                    },
-                                                    "b1_runtime": resolution.runtime,
-                                                    "b1_resolved_model": resolution.resolved_model_version,
-                                                    "b1_public_model": resolution.public_alias,
-                                                }
-                                                deferred_terminal_chunks = [
-                                                    f"data: {json.dumps(lease_error)}\n\n",
-                                                    "data: [DONE]\n\n",
-                                                ]
-                                                deferred_cancel_runtime = True
-                                                break
-                                            last_renewed = now
                                         done_seen, terminal_tail = openai_sse_done_event_seen(terminal_tail, chunk)
                                         if done_seen:
                                             deferred_terminal_chunks = [chunk]
@@ -8417,6 +8443,22 @@ async def call_openai_runtime_stream(
                             await asyncio.sleep(0.5 * (2**attempt))
                             continue
                         raise exc
+        except OpenWebUIStreamSuperseded:
+            await shielded_finalize_stream(cancel_runtime=True)
+            yield open_webui_status_sse("Previous response superseded by your newer message", done=True)
+            yield "data: [DONE]\n\n"
+        except StreamLeaseLost:
+            # Close only our upstream request. A global cancel might hit a new owner.
+            await shielded_finalize_stream(lost=True)
+            error = {
+                "error": {"message": "GPU scheduler lease was lost during streaming response",
+                          "type": "scheduler_lease_lost"},
+                "b1_runtime": resolution.runtime,
+                "b1_resolved_model": resolution.resolved_model_version,
+                "b1_public_model": resolution.public_alias,
+            }
+            yield f"data: {json.dumps(error)}\n\n"
+            yield "data: [DONE]\n\n"
         except httpx.HTTPError as exc:
             error = {
                 "error": {
@@ -8944,35 +8986,38 @@ async def startup() -> None:
         job_runners.append(cpu_runner)
         job_runner_tasks.append(asyncio.create_task(cpu_runner.run_forever(), name="b1-cpu-job-runner"))
     if settings_for_startup.gpu_job_runner_enabled:
-        gpu_runner = GpuJobRunner(
-            Path(settings_for_startup.artifact_root),
-            settings_for_startup.gpu_job_runner_interval_seconds,
-            lease_ttl_seconds=settings_for_startup.gpu_job_runner_lease_ttl_seconds,
-            runtime_agent_url=settings_for_startup.runtime_agent_url,
-            runtime_agent_token=settings_for_startup.runtime_agent_token,
-            runtime_agent_tls_ca_file=settings_for_startup.runtime_agent_tls_ca_file,
-            runtime_agent_tls_client_cert_file=settings_for_startup.runtime_agent_tls_client_cert_file,
-            runtime_agent_tls_client_key_file=settings_for_startup.runtime_agent_tls_client_key_file,
-            runtime_agent_tls_verify=settings_for_startup.runtime_agent_tls_verify,
-            runtime_control_token=settings_for_startup.runtime_control_token,
-            reserve_vram_gib=resource_policy().gpu_reserve_vram_gib,
-            default_idle_timeout_seconds=settings_for_startup.gpu_default_idle_timeout_seconds,
-            runtime_urls=scheduler_runtime_urls(),
-            runtime_tls_ca_files={
-                "lan-localai-worker": settings_for_startup.lan_localai_worker_tls_ca_file,
-                "lan-deepseek-worker": settings_for_startup.lan_deepseek_worker_tls_ca_file,
-                "lan-qwen-worker": settings_for_startup.lan_qwen_worker_tls_ca_file,
-                "lan-p40-media": settings_for_startup.lan_p40_media_tls_ca_file,
-                "lan-pinokio-worker": settings_for_startup.lan_pinokio_worker_tls_ca_file,
-                "lan-facefusion-worker": settings_for_startup.lan_facefusion_worker_tls_ca_file,
-            },
-            comfyui_poll_seconds=settings_for_startup.comfyui_prompt_poll_seconds,
-            comfyui_completion_timeout_seconds=settings_for_startup.comfyui_prompt_completion_timeout_seconds,
-            pause_check=queued_runner_pause_active,
-            talking_head_lipsync_fallback_renderer=settings_for_startup.talking_head_lipsync_fallback_renderer,
-        )
-        job_runners.append(gpu_runner)
-        job_runner_tasks.append(asyncio.create_task(gpu_runner.run_forever(), name="b1-gpu-job-runner"))
+        for device_group in gpu_devices.GROUPS:
+            gpu_runner = GpuJobRunner(
+                Path(settings_for_startup.artifact_root),
+                settings_for_startup.gpu_job_runner_interval_seconds,
+                device_group=device_group,
+                lease_ttl_seconds=settings_for_startup.gpu_job_runner_lease_ttl_seconds,
+                runtime_agent_url=settings_for_startup.runtime_agent_url,
+                runtime_agent_token=settings_for_startup.runtime_agent_token,
+                runtime_agent_tls_ca_file=settings_for_startup.runtime_agent_tls_ca_file,
+                runtime_agent_tls_client_cert_file=settings_for_startup.runtime_agent_tls_client_cert_file,
+                runtime_agent_tls_client_key_file=settings_for_startup.runtime_agent_tls_client_key_file,
+                runtime_agent_tls_verify=settings_for_startup.runtime_agent_tls_verify,
+                runtime_control_token=settings_for_startup.runtime_control_token,
+                strata_token=settings_for_startup.strata_token,
+                reserve_vram_gib=resource_policy().gpu_reserve_vram_gib,
+                default_idle_timeout_seconds=settings_for_startup.gpu_default_idle_timeout_seconds,
+                runtime_urls=scheduler_runtime_urls(),
+                runtime_tls_ca_files={
+                    "lan-localai-worker": settings_for_startup.lan_localai_worker_tls_ca_file,
+                    "lan-deepseek-worker": settings_for_startup.lan_deepseek_worker_tls_ca_file,
+                    "lan-qwen-worker": settings_for_startup.lan_qwen_worker_tls_ca_file,
+                    "lan-p40-media": settings_for_startup.lan_p40_media_tls_ca_file,
+                    "lan-pinokio-worker": settings_for_startup.lan_pinokio_worker_tls_ca_file,
+                    "lan-facefusion-worker": settings_for_startup.lan_facefusion_worker_tls_ca_file,
+                },
+                comfyui_poll_seconds=settings_for_startup.comfyui_prompt_poll_seconds,
+                comfyui_completion_timeout_seconds=settings_for_startup.comfyui_prompt_completion_timeout_seconds,
+                pause_check=queued_runner_pause_active,
+                talking_head_lipsync_fallback_renderer=settings_for_startup.talking_head_lipsync_fallback_renderer,
+            )
+            job_runners.append(gpu_runner)
+            job_runner_tasks.append(asyncio.create_task(gpu_runner.run_forever(), name=f"{device_group}-job-runner"))
     if settings_for_startup.model_download_runner_enabled:
         model_download_runner = ModelDownloadRunner(
             Path(settings_for_startup.data_root),
@@ -9156,10 +9201,11 @@ async def admin_status(
         "admission": await admission_report(auth.subject_id),
         "acceptance_model_measurements": await acceptance_model_measurement_coverage_snapshot(),
         "queue": await database.job_counts_by_state(),
-        "scheduler_lease": jsonable_encoder(scheduler_lease_view(await database.get_scheduler_owner())),
+        **jsonable_encoder(await scheduler_lease_snapshot()),
         "runtime_states": jsonable_encoder(await database.list_runtime_states()),
         "runtimes": {
             "localai": settings.localai_url,
+            **({"strata": settings.strata_url} if settings.strata_url else {}),
             "comfyui": settings.comfyui_url,
             "voicebox": settings.voicebox_url,
             "audio_cpu": settings.audio_cpu_url,
@@ -9171,17 +9217,17 @@ async def build_admin_metrics_payload(limit: int = 500) -> dict[str, Any]:
     jobs = await database.list_jobs(limit=limit)
     state_counts = await database.job_counts_by_state()
     runtime_states = await database.list_runtime_states()
-    scheduler_lease = scheduler_lease_view(await database.get_scheduler_owner())
+    snapshot = await scheduler_lease_snapshot()
     agent_metrics, agent_error = await runtime_agent_get("/v1/metrics")
     return jsonable_encoder(
-        build_observability_report(
+        {**build_observability_report(
             jobs=jobs,
             state_counts=state_counts,
             runtime_states=runtime_states,
-            scheduler_lease=scheduler_lease,
+            scheduler_lease=snapshot["scheduler_lease"],
             agent_metrics=agent_metrics,
             agent_error=agent_error,
-        )
+        ), "scheduler_leases": snapshot["scheduler_leases"]}
     )
 
 
@@ -11628,37 +11674,40 @@ async def install_model_manifest(
     source_download: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     require_manifest_role_action(manifest, auth, "install")
-    plan = install_plan_for_manifest(manifest, payload)
-    alias_conflicts = await installed_model_alias_conflicts(manifest)
-    if alias_conflicts:
-        conflict_text = ", ".join(f"{item['alias']} -> {item['installed_model_ref']}" for item in alias_conflicts)
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": f"model aliases are already assigned to installed models: {conflict_text}",
-                "alias_conflicts": alias_conflicts,
-                "plan": plan,
-            },
+    # Checking every model shard may take minutes. Keep health checks, streams
+    # and both GPU lease renewals alive, but serialize alias checks and publication.
+    plan = await asyncio.to_thread(install_plan_for_manifest, manifest, payload)
+    async with model_publication_lock:
+        alias_conflicts = await installed_model_alias_conflicts(manifest)
+        if alias_conflicts:
+            conflict_text = ", ".join(f"{item['alias']} -> {item['installed_model_ref']}" for item in alias_conflicts)
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": f"model aliases are already assigned to installed models: {conflict_text}",
+                    "alias_conflicts": alias_conflicts,
+                    "plan": plan,
+                },
+            )
+        try:
+            model_lifecycle.require_installable(plan, confirmed=payload.confirm)
+            runtime_views = await asyncio.to_thread(model_lifecycle.create_runtime_views, manifest, data_root_path())
+        except model_lifecycle.ModelLifecycleError as exc:
+            raise HTTPException(status_code=409, detail={"message": str(exc), "plan": plan}) from exc
+        installed_manifest = {**manifest.to_dict(), "installation_status": "installed"}
+        row = await database.upsert_model_record(
+            {
+                "id": manifest.id,
+                "version": manifest.version,
+                "display_name": manifest.display_name,
+                "modality": manifest.modality,
+                "preferred_runtime": manifest.preferred_runtime,
+                "status": "installed",
+                "resource_label": plan["resource_decision"]["label"],
+                "manifest": installed_manifest,
+            }
         )
-    try:
-        model_lifecycle.require_installable(plan, confirmed=payload.confirm)
-        runtime_views = model_lifecycle.create_runtime_views(manifest, data_root_path())
-    except model_lifecycle.ModelLifecycleError as exc:
-        raise HTTPException(status_code=409, detail={"message": str(exc), "plan": plan}) from exc
-    installed_manifest = {**manifest.to_dict(), "installation_status": "installed"}
-    row = await database.upsert_model_record(
-        {
-            "id": manifest.id,
-            "version": manifest.version,
-            "display_name": manifest.display_name,
-            "modality": manifest.modality,
-            "preferred_runtime": manifest.preferred_runtime,
-            "status": "installed",
-            "resource_label": plan["resource_decision"]["label"],
-            "manifest": installed_manifest,
-        }
-    )
-    await refresh_catalog_cache()
+        await refresh_catalog_cache()
     workflows = await refresh_workflow_dependency_statuses()
     localai_config_reload = await reload_localai_model_config_after_install(plan["model_ref"], runtime_views)
     comfyui_model_view_sync = await sync_comfyui_model_view_after_install(plan["model_ref"], runtime_views)
@@ -12697,7 +12746,7 @@ def runner_reconciliation_name(runner: Any) -> str:
     if isinstance(runner, CpuJobRunner):
         return "cpu-job-runner"
     if isinstance(runner, GpuJobRunner):
-        return "gpu-job-runner"
+        return "p40-gpu-job-runner" if runner.device_group == gpu_devices.P40 else "gpu-job-runner"
     if isinstance(runner, ModelDownloadRunner):
         return "model-download-runner"
     return runner.__class__.__name__
@@ -12708,7 +12757,7 @@ def scheduler_reconciliation_report() -> dict[str, Any]:
     if settings.job_runner_enabled:
         required_runners.append("cpu-job-runner")
     if settings.gpu_job_runner_enabled:
-        required_runners.append("gpu-job-runner")
+        required_runners.extend(("gpu-job-runner", "p40-gpu-job-runner"))
     if settings.model_download_runner_enabled:
         required_runners.append("model-download-runner")
 
@@ -12742,8 +12791,8 @@ def scheduler_reconciliation_report() -> dict[str, Any]:
 async def admin_scheduler_lease_get(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     auth = await authenticate(authorization)
     require_scope(auth, "runtimes:read")
-    row = await database.get_scheduler_owner()
-    return {"lease": jsonable_encoder(scheduler_lease_view(row))}
+    snapshot = await scheduler_lease_snapshot()
+    return jsonable_encoder({"lease": snapshot["scheduler_lease"], "leases": snapshot["scheduler_leases"]})
 
 
 @app.get("/admin/scheduler/reconciliation")
@@ -12757,15 +12806,15 @@ async def admin_scheduler_reconciliation_get(authorization: str | None = Header(
 async def admin_scheduler_lease_acquire(payload: SchedulerLeaseRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     auth = await authenticate(authorization)
     require_scope(auth, "runtimes:write")
-    row = await database.acquire_scheduler_owner(payload.owner, payload.ttl_seconds)
+    row = await database.acquire_scheduler_owner(gpu_devices.LeaseOwner(payload.owner, payload.device_group), payload.ttl_seconds)
     if not row.get("acquired"):
         return JSONResponse(status_code=409, content={"lease": jsonable_encoder(row), "message": "GPU scheduler lease is held by another owner"})
     await record_audit_event(
         auth,
         "scheduler_lease.acquired",
         target_type="scheduler_lease",
-        target_id="gpu",
-        summary=f"Acquired GPU scheduler lease for {payload.owner}",
+        target_id=gpu_devices.LEASE_IDS[payload.device_group],
+        summary=f"Acquired {payload.device_group} scheduler lease for {payload.owner}",
         metadata={"owner": payload.owner, "ttl_seconds": payload.ttl_seconds, "epoch": row.get("epoch"), "lease_expires_at": row.get("lease_expires_at")},
     )
     return {"lease": jsonable_encoder(row)}
@@ -12974,7 +13023,7 @@ def runtime_action_status(result: dict[str, Any] | None) -> str:
 async def admin_graceful_runtime_unload(runtime: str) -> dict[str, Any] | None:
     state = await current_runtime_state(runtime)
     if not state or not (state.get("active_model") or state.get("resolved_model_version")):
-        if runtime in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
+        if runtime in {"strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
             return await runtime_control_runner().post_runtime_control(
                 runtime,
                 "unload",
@@ -13037,7 +13086,7 @@ async def admin_runtime_action(
         graceful_result = await admin_graceful_runtime_unload(runtime)
     if action == "unload" and runtime_action_status(graceful_result) == "ok":
         agent_result, agent_error = graceful_result, None
-    elif runtime in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
+    elif runtime in {"strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
         state = await current_runtime_state(runtime) or {}
         control_payload = runtime_control_runner().runtime_unload_payload(
             runtime,
@@ -14521,6 +14570,7 @@ async def build_acceptance_report_snapshot(auth: AuthContext, payload: Acceptanc
         asyncio.to_thread(acceptance.latest_cutover_preservation_snapshot, backup_root),
         asyncio.to_thread(acceptance.latest_live_evidence_snapshot, backup_root),
     )
+    metrics = await build_admin_metrics_payload(limit=500)
     report = acceptance.build_report(
         report_id=acceptance.new_report_id(now),
         created_by=auth.subject_id,
@@ -14531,9 +14581,9 @@ async def build_acceptance_report_snapshot(auth: AuthContext, payload: Acceptanc
         resource_policy=resource_policy_dict(resource_policy()),
         maintenance=current_maintenance_state(),
         self_test=await build_self_test_report(auth.subject_id),
-        metrics=await build_admin_metrics_payload(limit=500),
+        metrics=metrics,
         admission=await admission_report(auth.subject_id),
-        scheduler_lease=jsonable_encoder(await database.get_scheduler_owner()),
+        scheduler_lease=metrics.get("scheduler_lease"),
         runtime_states=jsonable_encoder(await database.list_runtime_states()),
         runtime_reservations=[
             public_runtime_reservation(row)
@@ -16649,7 +16699,7 @@ async def admin_model_install_plan(payload: ModelInstallPlanRequest, authorizati
     require_model_admin(auth)
     manifest = await manifest_for_install_request(payload)
     require_manifest_role_action(manifest, auth, "install")
-    return install_plan_for_manifest(manifest, payload)
+    return await asyncio.to_thread(install_plan_for_manifest, manifest, payload)
 
 
 @app.post("/admin/models/manifest-draft/huggingface-gguf")
@@ -17142,7 +17192,7 @@ async def list_models(authorization: str | None = Header(default=None)) -> dict[
         if alias.manifest is not None and alias.alias.modality == "llm":
             window = alias.manifest.resource_estimate.context_tokens
             supported = settings.context_budget_enabled and (
-                alias.preferred_runtime in {"lan-qwen-worker", "lan-deepseek-worker"}
+                alias.preferred_runtime in {"strata", "lan-qwen-worker", "lan-deepseek-worker"}
                 or alias.preferred_runtime == "lan-localai-worker"
                 and alias.manifest.id.startswith("b1-poolside-laguna-")
             )
@@ -18125,6 +18175,23 @@ async def artifact_download(artifact_path: str, request: Request, authorization:
     return await proxy_http(settings.artifact_base_url, artifact_url, request, extra_headers=artifact_server_auth_headers())
 
 
+def reservation_conflict(active: dict[str, Any]) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "message": "GPU runtime is already reserved for another owner/model",
+            "reservation": {
+                "id": active.get("id"),
+                "owner_id": active.get("owner_id"),
+                "runtime": active.get("runtime"),
+                "model_alias": active.get("model_alias"),
+                "resolved_model_version": active.get("resolved_model_version"),
+                "expires_at": jsonable_encoder(active.get("expires_at")),
+            },
+        },
+    )
+
+
 @app.post("/v1/runtime-reservations")
 async def runtime_reservation_create(
     payload: RuntimeReservationCreate,
@@ -18158,37 +18225,34 @@ async def runtime_reservation_create(
     if adapter.external and not settings.allow_external_providers:
         raise HTTPException(status_code=422, detail=f"runtime {runtime} is external and external providers are disabled")
     resolved_model_version = f"{alias.manifest.id}@{alias.manifest.version}"
-    gate = await database.runtime_reservation_gate(auth.subject_id, runtime, resolved_model_version, GPU_RUNTIMES)
+    gate = await database.runtime_reservation_gate(auth.subject_id, runtime, resolved_model_version, gpu_devices.peers(runtime))
     if not gate.get("allowed"):
-        active = gate.get("active_reservation") or {}
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "GPU runtime is already reserved for another owner/model",
-                "reservation": {
-                    "id": active.get("id"),
-                    "owner_id": active.get("owner_id"),
-                    "runtime": active.get("runtime"),
-                    "model_alias": active.get("model_alias"),
-                    "resolved_model_version": active.get("resolved_model_version"),
-                    "expires_at": jsonable_encoder(active.get("expires_at")),
-                },
-            },
-        )
+        raise reservation_conflict(gate.get("active_reservation") or {})
     reservation_id = f"reservation_{uuid.uuid4().hex}"
-    row = await database.insert_runtime_reservation(
-        {
-            "id": reservation_id,
-            "owner_id": auth.subject_id,
-            "runtime": runtime,
-            "model_alias": model_alias,
-            "resolved_model_version": resolved_model_version,
-            "duration_seconds": payload.duration_seconds,
-            "reason": reason,
-            "idempotency_key": normalized_idempotency_key,
-            "expires_at": datetime.now(tz=UTC) + timedelta(seconds=payload.duration_seconds),
-        }
-    )
+    try:
+        row = await database.insert_runtime_reservation(
+            {
+                "id": reservation_id,
+                "owner_id": auth.subject_id,
+                "runtime": runtime,
+                "model_alias": model_alias,
+                "resolved_model_version": resolved_model_version,
+                "duration_seconds": payload.duration_seconds,
+                "reason": reason,
+                "idempotency_key": normalized_idempotency_key,
+                "expires_at": datetime.now(tz=UTC) + timedelta(seconds=payload.duration_seconds),
+            }
+        )
+    except gpu_devices.ReservationConflict as exc:
+        raise reservation_conflict(exc.active) from exc
+    except IntegrityError:
+        # A concurrent retry with this key may have won the unique index.
+        if normalized_idempotency_key:
+            existing = await database.get_runtime_reservation_by_idempotency_key(auth.subject_id, normalized_idempotency_key)
+            if existing is not None:
+                ensure_idempotent_runtime_reservation_matches(existing, payload)
+                return public_runtime_reservation(existing)
+        raise
     log_event("runtime_reservation_created", reservation_id=reservation_id, runtime=runtime, model=model_alias)
     await record_audit_event(
         auth,

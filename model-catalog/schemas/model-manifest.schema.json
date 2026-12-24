@@ -115,7 +115,7 @@
     },
     "runtimes": {
       "type": "array",
-      "items": { "type": "string", "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+      "items": { "type": "string", "enum": ["localai", "strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
       "minItems": 1,
       "uniqueItems": true
     },
@@ -216,7 +216,7 @@
     },
     "runtime_adapter_versions": {
       "type": "object",
-      "propertyNames": { "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+      "propertyNames": { "enum": ["localai", "strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
       "additionalProperties": { "type": "string", "minLength": 1 }
     },
     "companion_files": {
@@ -255,6 +255,7 @@
         "schema": { "type": "string", "enum": ["b1-ai-hub-runtime-smoke/v1"] },
         "description": { "type": "string", "minLength": 1 },
         "localai": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
+        "strata": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-localai-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-deepseek-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-qwen-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
@@ -272,6 +273,7 @@
       },
       "anyOf": [
         { "required": ["localai"] },
+        { "required": ["strata"] },
         { "required": ["lan-localai-worker"] },
         { "required": ["lan-deepseek-worker"] },
         { "required": ["lan-qwen-worker"] },
@@ -335,7 +337,7 @@
               "id": { "type": "string", "minLength": 1 },
               "type": { "type": "string", "minLength": 1 },
               "status": { "type": "string", "enum": ["ok", "warning", "failed", "skipped", "unconfirmed"] },
-              "runtime": { "type": "string", "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+              "runtime": { "type": "string", "enum": ["localai", "strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
               "model_alias": { "type": "string", "minLength": 1 },
               "resolved_model_version": { "type": "string", "minLength": 1 },
               "started_at": { "type": "string", "format": "date-time" },

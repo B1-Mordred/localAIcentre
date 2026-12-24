@@ -11,20 +11,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
+from .gpu_devices import DEVICE_GROUP_BY_RUNTIME
+
 
 RAW_OUTPUT_RETENTION_DAYS = 14
 CAMPAIGN_STATES = {"draft", "queued", "running", "review", "completed", "failed", "cancelled"}
-DEVICE_GROUP_BY_RUNTIME = {
-    "localai": "b1-gpu",
-    "comfyui": "b1-gpu",
-    "voicebox": "b1-gpu",
-    "lipsync": "b1-gpu",
-    "lan-localai-worker": "p40-gpu",
-    "lan-deepseek-worker": "p40-gpu",
-    "lan-qwen-worker": "p40-gpu",
-    "lan-p40-media": "p40-gpu",
-}
-
 
 DEFAULT_PROFILES: list[dict[str, Any]] = [
     {"id": "assistant", "version": "1", "display_name": "Assistant & reasoning", "weights": {"quality": .45, "instruction": .25, "latency": .15, "cost": .05, "reliability": .10}},

@@ -89,7 +89,9 @@ class SchedulerReconciliationApiTests(unittest.TestCase):
                 "settings",
                 replace(main.settings, job_runner_enabled=True, gpu_job_runner_enabled=True, model_download_runner_enabled=True),
             )
-            self.patch_attr("job_runners", [cpu_runner, gpu_runner, download_runner])
+            p40_runner = GpuJobRunner(root, device_group="p40-gpu")
+            p40_runner.startup_reconciliation = {"status": "ok", "runtime_names": p40_runner.runtime_names}
+            self.patch_attr("job_runners", [cpu_runner, gpu_runner, p40_runner, download_runner])
             self.patch_attr("control_plane_started_at", datetime(2026, 7, 24, 12, 0, tzinfo=UTC))
             self.patch_attr(
                 "comfyui_native_prompt_resume",
@@ -107,7 +109,7 @@ class SchedulerReconciliationApiTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["control_plane_started_at"], "2026-07-24T12:00:00+00:00")
-        self.assertEqual(result["required_runners"], ["cpu-job-runner", "gpu-job-runner", "model-download-runner"])
+        self.assertEqual(result["required_runners"], ["cpu-job-runner", "gpu-job-runner", "p40-gpu-job-runner", "model-download-runner"])
         self.assertEqual(result["missing_required_runners"], [])
         self.assertEqual(
             result["comfyui_native_prompt_resume"],
@@ -122,6 +124,8 @@ class SchedulerReconciliationApiTests(unittest.TestCase):
         records = {record["runner"]: record for record in result["records"]}
         self.assertEqual(records["cpu-job-runner"]["requeued"], 2)
         self.assertEqual(records["cpu-job-runner"]["requeued_job_ids"], ["job_cpu_waiting_1", "job_cpu_waiting_2"])
+        self.assertIn("lan-p40-media", records["p40-gpu-job-runner"]["runtime_names"])
+        self.assertNotIn("localai", records["p40-gpu-job-runner"]["runtime_names"])
         self.assertEqual(records["gpu-job-runner"]["marked_recovery_required"], 3)
         self.assertEqual(records["gpu-job-runner"]["recovery_required_job_ids"], ["job_gpu_active_1", "job_gpu_active_2", "job_gpu_active_3"])
         self.assertEqual(records["model-download-runner"]["requeued"], 5)
@@ -141,7 +145,7 @@ class SchedulerReconciliationApiTests(unittest.TestCase):
         result = asyncio.run(main.admin_scheduler_reconciliation_get(authorization="Bearer key"))
 
         self.assertEqual(result["status"], "degraded")
-        self.assertEqual(result["missing_required_runners"], ["cpu-job-runner", "gpu-job-runner", "model-download-runner"])
+        self.assertEqual(result["missing_required_runners"], ["cpu-job-runner", "gpu-job-runner", "p40-gpu-job-runner", "model-download-runner"])
         self.assertEqual(
             result["comfyui_native_prompt_resume"],
             {"checked": 0, "resumed": 0, "skipped": 0, "resumed_job_ids": [], "native_prompt_ids": []},

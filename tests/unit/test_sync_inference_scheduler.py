@@ -1060,7 +1060,8 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
         now = datetime.now(tz=UTC)
 
-        async def get_scheduler_owner() -> dict[str, Any]:
+        async def get_scheduler_owner(device_group: str) -> dict[str, Any]:
+            self.assertEqual(device_group, "p40-gpu")
             return {
                 "id": "gpu",
                 "owner": owner,
@@ -2005,7 +2006,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
 
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(calls[0]["gate"], "other_client")
-        self.assertEqual(calls[0]["runtime_names"], main.GPU_RUNTIMES)
+        self.assertEqual(calls[0]["runtime_names"], list(main.gpu_devices.LOCAL_RUNTIMES))
 
     def test_open_webui_chat_waits_for_busy_scheduler_lease(self) -> None:
         attempts: list[str] = []

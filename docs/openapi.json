@@ -2235,6 +2235,15 @@
       },
       "SchedulerLeaseRequest": {
         "properties": {
+          "device_group": {
+            "default": "b1-gpu",
+            "enum": [
+              "b1-gpu",
+              "p40-gpu"
+            ],
+            "title": "Device Group",
+            "type": "string"
+          },
           "owner": {
             "maxLength": 128,
             "minLength": 1,

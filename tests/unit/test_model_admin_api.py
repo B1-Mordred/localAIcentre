@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import sys
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1491,6 +1492,34 @@ class ModelAdminApiTests(unittest.TestCase):
         self.assertEqual(audit_events[0]["event_type"], "model.installed")
         self.assertEqual(audit_events[0]["metadata"]["source_download_id"], "modeldl_completed")
         self.assertTrue(audit_events[0]["metadata"]["download_authenticated"])
+
+    def test_install_checks_files_off_the_lease_heartbeat_thread(self) -> None:
+        data = b"small synthetic model"
+        digest = hashlib.sha256(data).hexdigest()
+        payload = manifest_payload(digest, len(data))
+        threads = []
+        real_hash = main.model_lifecycle.sha256_file
+
+        def record_thread(path):
+            threads.append(threading.get_ident())
+            return real_hash(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blob = root / "models" / "blobs" / digest
+            blob.parent.mkdir(parents=True)
+            blob.write_bytes(data)
+            self.patch_common(root, FakeDatabase({}, [], active_jobs=0))
+            main.model_lifecycle.sha256_file = record_thread
+            self.addCleanup(setattr, main.model_lifecycle, "sha256_file", real_hash)
+            request = main.ModelInstallRequest(manifest=payload, confirm=True, accept_license=True)
+            asyncio.run(main.admin_model_install_plan(request))
+            self.assertTrue(threads)
+            self.assertNotIn(threading.get_ident(), threads)
+            threads.clear()
+            asyncio.run(main.admin_model_install(request))
+            self.assertGreaterEqual(len(threads), 2)
+            self.assertNotIn(threading.get_ident(), threads)
 
     def test_localai_model_install_restarts_localai_to_reload_generated_config(self) -> None:
         data = b"localai reload model"

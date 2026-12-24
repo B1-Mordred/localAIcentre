@@ -1,0 +1,6 @@
+# Host and worker leases are independent even without the optional Strata service.
+services:
+  control-plane:
+    image: b1-ai-hub/control-plane:strata-compact-20261224@sha256:5e3b688fc3df9280e2c66e11c62e4a3bd5b80e555f3e0df58be8907f9c163fff
+  control-center:
+    image: b1-ai-hub/control-center:gpu-pair-20261224@sha256:887bdbca984dc2158b38bcc5395000bba0c207ef1091ce936a7b42fe0a308829

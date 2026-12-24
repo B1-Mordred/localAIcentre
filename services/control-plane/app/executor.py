@@ -26,7 +26,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
 
 from . import database
 from . import comfyui_native
-from . import media_artifacts
+from . import gpu_devices, media_artifacts
 from . import model_lifecycle
 from . import secret_store
 from . import voice_profiles as voice_profile_policy
@@ -37,8 +37,8 @@ import httpx
 
 
 CPU_RUNTIMES = ["audio-cpu", "panel-cpu"]
-GPU_RUNTIMES = ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker", "comfyui", "voicebox", "lipsync"]
-LAN_MANAGED_GPU_RUNTIMES = {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker"}
+GPU_RUNTIMES = list(gpu_devices.DEVICE_GROUP_BY_RUNTIME)
+LAN_MANAGED_GPU_RUNTIMES = set(gpu_devices.REMOTE_RUNTIMES)
 MODEL_DOWNLOAD_RUNTIMES = ["model-download"]
 CPU_TTS_OPERATIONS = {"speech", "text-to-speech", "tts"}
 CPU_STT_OPERATIONS = {"transcription", "speech-to-text", "stt"}
@@ -574,10 +574,16 @@ class GpuJobRunner:
         pause_check: PauseCheck | None = None,
         runtime_cancel_poll_seconds: float = 1.0,
         talking_head_lipsync_fallback_renderer: bool = False,
+        device_group: str = gpu_devices.B1,
+        strata_token: str = "",
     ) -> None:
         self.artifact_root = artifact_root
         self.interval_seconds = max(1, interval_seconds)
-        self.lease_owner = lease_owner or f"control-plane-gpu-runner-{uuid.uuid4().hex}"
+        self.device_group = device_group
+        self.runtime_names = gpu_devices.for_group(device_group)
+        self.lease_owner = gpu_devices.LeaseOwner(
+            lease_owner or f"control-plane-{device_group}-runner-{uuid.uuid4().hex}", device_group
+        )
         self.lease_ttl_seconds = max(30, lease_ttl_seconds)
         self.runtime_agent_url = runtime_agent_url.rstrip("/")
         self.runtime_agent_token = runtime_agent_token
@@ -586,6 +592,7 @@ class GpuJobRunner:
         self.runtime_agent_tls_client_key_file = runtime_agent_tls_client_key_file
         self.runtime_agent_tls_verify = runtime_agent_tls_verify
         self.runtime_control_token = runtime_control_token.strip()
+        self.strata_token = strata_token.strip()
         self.reserve_vram_mib = int(max(0.0, reserve_vram_gib) * 1024)
         self.recovery_timeout_seconds = max(1, recovery_timeout_seconds)
         self.default_idle_timeout_seconds = max(0, int(default_idle_timeout_seconds))
@@ -598,11 +605,11 @@ class GpuJobRunner:
         self.talking_head_lipsync_fallback_renderer = bool(talking_head_lipsync_fallback_renderer)
         self._seated_general_matte_session: Any | None = None
         self._stopped = asyncio.Event()
-        self.startup_reconciliation = pending_startup_reconciliation(GPU_RUNTIMES)
+        self.startup_reconciliation = pending_startup_reconciliation(self.runtime_names)
 
     async def reconcile_startup(self) -> dict[str, Any]:
-        requeued = await database.requeue_interrupted_waiting_jobs_report(GPU_RUNTIMES)
-        marked = await database.mark_interrupted_jobs_recovery_required_report(GPU_RUNTIMES)
+        requeued = await database.requeue_interrupted_waiting_jobs_report(self.runtime_names)
+        marked = await database.mark_interrupted_jobs_recovery_required_report(self.runtime_names)
         return {**marked, **requeued}
 
     async def acquire_gpu_lease(self) -> bool:
@@ -611,7 +618,7 @@ class GpuJobRunner:
 
     async def interactive_waiter_pending(self) -> bool:
         checker = getattr(database, "has_interactive_gpu_waiter", None)
-        return bool(await checker()) if checker is not None else False
+        return bool(await checker(self.device_group)) if checker is not None else False
 
     async def release_gpu_lease(self) -> None:
         release = getattr(database, "release_scheduler_owner", None)
@@ -643,7 +650,7 @@ class GpuJobRunner:
             "reason": f"cancelled job {job['id']}; recover {runtime} before releasing the GPU lease",
             "timeout_seconds": self.recovery_timeout_seconds,
         }
-        if runtime in LAN_MANAGED_GPU_RUNTIMES:
+        if runtime == "strata" or runtime in LAN_MANAGED_GPU_RUNTIMES:
             await self.post_runtime_control(runtime, "cancel", recovery_payload)
             result = await self.post_runtime_control(runtime, "recover", recovery_payload)
         elif self.runtime_agent_url:
@@ -735,8 +742,9 @@ class GpuJobRunner:
         if not runtime_url:
             return None
         headers = {"Accept": "application/json"}
-        if self.runtime_control_token:
-            headers["Authorization"] = f"Bearer {self.runtime_control_token}"
+        token = self.strata_token if runtime == "strata" else self.runtime_control_token
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         try:
             async with httpx.AsyncClient(timeout=10.0, **self.runtime_httpx_kwargs(runtime)) as client:
                 response = await client.get(f"{runtime_url}/{path.lstrip('/')}", headers=headers)
@@ -818,7 +826,7 @@ class GpuJobRunner:
                 "reserve_mib": verification.get("reserve_mib"),
             }
             details["graceful_vram_failure"] = self.compact_hook_result(graceful)
-        if runtime in LAN_MANAGED_GPU_RUNTIMES:
+        if runtime == "strata" or runtime in LAN_MANAGED_GPU_RUNTIMES:
             forced = await self.post_runtime_control(runtime, "recover", self.runtime_unload_payload(runtime, job, state))
             details["recovery_hook"] = self.compact_hook_result(forced)
         elif not self.runtime_agent_url:
@@ -923,7 +931,7 @@ class GpuJobRunner:
         results: list[dict[str, Any] | None] = []
         states = await self.current_runtime_state_by_name()
         for runtime in self.configured_gpu_runtimes():
-            if runtime == target_runtime:
+            if runtime == target_runtime or runtime not in gpu_devices.peers(target_runtime):
                 continue
             state = states.get(runtime)
             # A persisted state with no active model is an explicit unload
@@ -1047,7 +1055,7 @@ class GpuJobRunner:
         return [
             runtime
             for runtime in GPU_RUNTIMES
-            if runtime not in {"lipsync", *LAN_MANAGED_GPU_RUNTIMES} or runtime in self.runtime_urls
+            if runtime not in {"lipsync", "strata", *LAN_MANAGED_GPU_RUNTIMES} or runtime in self.runtime_urls
         ]
 
     def compact_hook_result(self, result: dict[str, Any] | None) -> dict[str, Any]:
@@ -1090,7 +1098,7 @@ class GpuJobRunner:
 
     def assert_runtime_prepared(self, runtime: str, action: str, result: dict[str, Any] | None) -> None:
         status = self.runtime_hook_status(result)
-        if status in HOOK_OK_STATUSES or status in HOOK_OPTIONAL_UNAVAILABLE_STATUSES:
+        if status in HOOK_OK_STATUSES or (runtime != "strata" and status in HOOK_OPTIONAL_UNAVAILABLE_STATUSES):
             return
         if status in HOOK_FAILURE_STATUSES or status not in HOOK_OK_STATUSES:
             reason = ""
@@ -1178,7 +1186,7 @@ class GpuJobRunner:
         now = now or datetime.now(tz=UTC)
         for state in await list_states():
             runtime = str(state.get("runtime") or "")
-            if runtime not in GPU_RUNTIMES:
+            if runtime not in self.runtime_names:
                 continue
             if not state.get("active_model") and not state.get("resolved_model_version"):
                 continue
@@ -1274,7 +1282,11 @@ class GpuJobRunner:
             return {"status": "skipped", "reason": "runtime_url_missing", "runtime": runtime, "action": action}
         url = f"{runtime_url}/b1/runtime/{action}"
         headers = {"Accept": "application/json"}
-        if self.runtime_control_token:
+        if runtime == "strata":
+            if not self.strata_token or runtime_url != "http://strata:8000":
+                raise RuntimePreparationError("missing or invalid private Strata endpoint")
+            headers["Authorization"] = f"Bearer {self.strata_token}"
+        elif self.runtime_control_token:
             if runtime == "lipsync":
                 headers["X-B1-Runtime-Token"] = self.runtime_control_token
             else:
@@ -1453,7 +1465,7 @@ class GpuJobRunner:
             "reason": f"VRAM used {max(before)} MiB exceeds reserve {self.reserve_vram_mib} MiB before job {job['id']}",
             "timeout_seconds": self.recovery_timeout_seconds,
         }
-        if runtime in LAN_MANAGED_GPU_RUNTIMES:
+        if runtime == "strata" or runtime in LAN_MANAGED_GPU_RUNTIMES:
             await self.post_runtime_control(runtime, "recover", recovery_payload)
         else:
             await self.runtime_agent_post(f"/v1/runtime-actions/{runtime}/recover", recovery_payload)
@@ -3315,7 +3327,8 @@ class GpuJobRunner:
             if current and current["state"] == JobState.CANCELLED.value:
                 return
             if self.media_runtime_is_remote(job) and job.get("modality") == "video":
-                await self.interrupt_owned_video(job)
+                if remote_video:
+                    await self.interrupt_owned_video(job)
             await database.update_job(
                 job["id"],
                 state=JobState.RECOVERY_REQUIRED.value,
@@ -3711,7 +3724,7 @@ class GpuJobRunner:
         if await self.interactive_waiter_pending():
             return False
         job = await database.claim_next_job(
-            GPU_RUNTIMES,
+            self.runtime_names,
             claimed_state=JobState.WAITING_FOR_GPU.value,
             claimed_stage="waiting_for_gpu",
             claimed_progress=20,
@@ -3722,21 +3735,17 @@ class GpuJobRunner:
             return await self.unload_expired_idle_runtime()
         if await self.interactive_waiter_pending():
             return False
-        if self.media_runtime_is_remote(job) and job.get("modality") == "video" and not self.is_talking_head_lipsync_job(job):
-            return await self.run_leased_video(job)
-        if not await self.acquire_gpu_lease():
-            return False
-        try:
-            return await self.run_claimed_job(job)
-        finally:
-            await self.release_gpu_lease()
+        return await self.run_leased_job(job)
 
-    async def run_leased_video(self, job: dict[str, Any]) -> bool:
+    async def run_leased_job(self, job: dict[str, Any]) -> bool:
         """Bound ownership to this acquisition, including preparation and artifact ingest."""
         lease = await database.acquire_scheduler_owner(self.lease_owner, self.lease_ttl_seconds)
         if not lease.get("acquired"):
             return False
         epoch = int(lease["epoch"])
+        remote_video = (self.media_runtime_is_remote(job) and job.get("modality") == "video"
+                        and not self.is_talking_head_lipsync_job(job))
+        category = "video_lease_lost" if remote_video else "gpu_lease_lost"
         task = asyncio.create_task(self.run_claimed_job(job))
         try:
             interval = min(60, self.lease_ttl_seconds / 3)
@@ -3757,17 +3766,19 @@ class GpuJobRunner:
                     break
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                await self.interrupt_owned_video(job)
+                if remote_video:
+                    await self.interrupt_owned_video(job)
                 await database.update_job(job["id"], state=JobState.RECOVERY_REQUIRED.value,
-                                          stage="video_lease_lost", failure_category="video_lease_lost",
-                                          failure_message="P40 video lease renewal failed; inspect before retrying")
+                                          stage=category, failure_category=category,
+                                          failure_message=f"{self.device_group} lease renewal failed; inspect before retrying")
                 return True
             return await task
         finally:
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                await self.interrupt_owned_video(job)
+                if remote_video:
+                    await self.interrupt_owned_video(job)
             await database.release_scheduler_owner(self.lease_owner, expected_epoch=epoch)
 
     async def interrupt_owned_video(self, job: dict[str, Any]) -> None:
@@ -3968,7 +3979,7 @@ class GpuJobRunner:
         return True
 
     async def run_forever(self) -> None:
-        await record_runner_startup_reconciliation(self, GPU_RUNTIMES)
+        await record_runner_startup_reconciliation(self, self.runtime_names)
         while not self._stopped.is_set():
             processed = await self.run_once()
             if not processed:

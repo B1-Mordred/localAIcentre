@@ -396,6 +396,9 @@ def observability_report_to_prometheus(report: dict[str, Any]) -> str:
         else bool(scheduler_lease)
     )
     emit("b1_ai_hub_scheduler_lease_active", scheduler_lease_active, help_text="Whether the scheduler owner lease is currently active.")
+    for group, lease in sorted((report.get("scheduler_leases") or {}).items()):
+        emit("b1_ai_hub_scheduler_device_lease_active", bool(lease and lease.get("active")),
+             {"device_group": group}, "Live scheduler lease per physical GPU.")
     emit("b1_ai_hub_queue_depth_total", queue.get("depth_total"), help_text="Pending durable job queue depth.")
     emit("b1_ai_hub_queue_active_total", queue.get("active_total"), help_text="Active durable jobs currently in non-terminal execution states.")
     emit("b1_ai_hub_queue_oldest_wait_seconds", queue.get("oldest_wait_seconds"), help_text="Oldest sampled pending job wait time in seconds.")

@@ -135,7 +135,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         public = adapter.public_dict()
 
         self.assertEqual(public["adapter_contract"]["version"], ADAPTER_CONTRACT_VERSION)
-        self.assertEqual(public["adapter_contract"]["surfaces"]["scheduler"], "global-gpu-lease")
+        self.assertEqual(public["adapter_contract"]["surfaces"]["scheduler"], "device-gpu-lease")
         self.assertEqual(public["adapter_contract"]["surfaces"]["submit"], "native-http-websocket")
         self.assertEqual(public["adapter_contract"]["methods"]["load_warm_model"], "b1-runtime-hooks")
         self.assertEqual(public["capabilities"]["modalities"], ["image", "video", "workflow"])
@@ -431,7 +431,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertNotIn("approved_cidrs", public)
         self.assertNotIn("api_key", public)
         self.assertEqual(adapter.request_headers(), {"Authorization": "Bearer hook-token"})
-        self.assertEqual(public["adapter_contract"]["surfaces"]["scheduler"], "global-gpu-lease")
+        self.assertEqual(public["adapter_contract"]["surfaces"]["scheduler"], "device-gpu-lease")
         self.assertEqual(public["adapter_contract"]["methods"]["metrics"], "authenticated-lan-runtime-metrics")
 
     def test_lan_deepseek_adapter_uses_isolated_path_and_private_trust_policy(self) -> None:

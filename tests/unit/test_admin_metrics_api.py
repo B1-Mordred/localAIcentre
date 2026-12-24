@@ -64,7 +64,7 @@ class FakeMetricsDatabase:
     async def list_runtime_states(self) -> list[dict[str, Any]]:
         return [{"runtime": "localai", "status": "idle", "stage": "idle", "active_model": "llm:v1"}]
 
-    async def get_scheduler_owner(self) -> dict[str, Any]:
+    async def get_scheduler_owner(self, device_group: str) -> dict[str, Any]:
         return {"owner": "gpu-runner", "epoch": 1}
 
 
@@ -72,7 +72,7 @@ class FakeStatusDatabase:
     async def job_counts_by_state(self) -> list[dict[str, Any]]:
         return [{"state": "queued", "count": 2}]
 
-    async def get_scheduler_owner(self) -> dict[str, Any]:
+    async def get_scheduler_owner(self, device_group: str) -> dict[str, Any]:
         return {"owner": "idle"}
 
     async def list_runtime_states(self) -> list[dict[str, Any]]:
@@ -144,6 +144,7 @@ class AdminMetricsApiTests(unittest.TestCase):
         self.assertEqual(result["jobs"]["completed_last_hour"], 1)
         self.assertEqual(result["jobs"]["peak_vram_mib"]["max"], 4096)
         self.assertEqual(result["scheduler_lease"]["owner"], "gpu-runner")
+        self.assertEqual(set(result["scheduler_leases"]), {"b1-gpu", "p40-gpu"})
         self.assertTrue(result["runtime_agent"]["available"])
         self.assertEqual(result["gpu"]["memory_used_mib"], 4096)
         self.assertEqual(result["host"]["storage"]["free_bytes"], 90)

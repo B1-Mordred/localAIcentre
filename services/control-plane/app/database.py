@@ -23,6 +23,7 @@ from .job_states import (
     RETRYABLE_JOB_STATES,
     TERMINAL_JOB_STATES,
 )
+from . import gpu_devices
 from .scheduler import JobState, PriorityClass, QueueItem, select_next_job
 
 metadata = MetaData()
@@ -46,23 +47,31 @@ VALID_JOB_PRIORITIES = {priority.value for priority in PriorityClass}
 COMFYUI_NATIVE_MODEL_ALIAS = "comfyui-native"
 COMFYUI_NATIVE_RESUMABLE_STATES = ("running", "saving", "cancelling")
 RECONCILIATION_SAMPLE_LIMIT = 50
-interactive_gpu_waiters: dict[str, float] = {}
+interactive_gpu_waiters: dict[tuple[str, str], float] = {}
+
+
+def scheduler_key(owner: str) -> str:
+    return gpu_devices.LEASE_IDS[gpu_devices.group_of(owner)]
+
+
+def redis_scheduler_key(group: str) -> str:
+    return "b1-ai-hub:scheduler:" + gpu_devices.LEASE_IDS[group]
 
 
 async def register_interactive_gpu_waiter(owner: str, ttl_seconds: float) -> None:
-    interactive_gpu_waiters[owner] = time.monotonic() + max(1.0, float(ttl_seconds))
+    interactive_gpu_waiters[gpu_devices.group_of(owner), owner] = time.monotonic() + max(1.0, float(ttl_seconds))
 
 
 async def unregister_interactive_gpu_waiter(owner: str) -> None:
-    interactive_gpu_waiters.pop(owner, None)
+    interactive_gpu_waiters.pop((gpu_devices.group_of(owner), owner), None)
 
 
-async def has_interactive_gpu_waiter() -> bool:
+async def has_interactive_gpu_waiter(device_group: str = gpu_devices.B1) -> bool:
     now = time.monotonic()
     expired = [owner for owner, deadline in interactive_gpu_waiters.items() if deadline <= now]
     for owner in expired:
         interactive_gpu_waiters.pop(owner, None)
-    return bool(interactive_gpu_waiters)
+    return any(group == device_group for group, _ in interactive_gpu_waiters)
 
 
 def _sample_ids(ids: list[str]) -> list[str]:
@@ -2856,7 +2865,7 @@ async def claim_next_job(
     async with engine.begin() as conn:
         lock_rows = (await conn.execute(select(benchmark_device_locks.c.device_group, benchmark_device_locks.c.campaign_id).where(and_(benchmark_device_locks.c.status == "active", benchmark_device_locks.c.expires_at > now)))).mappings().all()
         locked_groups = {row["device_group"]: row["campaign_id"] for row in lock_rows}
-        runtime_groups = {"localai": "b1-gpu", "comfyui": "b1-gpu", "voicebox": "b1-gpu", "lipsync": "b1-gpu", "lan-localai-worker": "p40-gpu", "lan-deepseek-worker": "p40-gpu", "lan-qwen-worker": "p40-gpu", "lan-p40-media": "p40-gpu", "lan-pinokio-worker": "p40-gpu", "lan-facefusion-worker": "p40-gpu"}
+        runtime_groups = gpu_devices.DEVICE_GROUP_BY_RUNTIME
         active_reservations: list[dict[str, Any]] = []
         if respect_runtime_reservations:
             await expire_active_runtime_reservations(conn, now)
@@ -3482,6 +3491,21 @@ async def insert_runtime_reservation(payload: dict[str, Any]) -> dict[str, Any]:
         **payload,
     }
     async with engine.begin() as conn:
+        # An HTTP preflight alone races another caller. Serialize the final
+        # check and insert for this physical GPU only, including across hub processes.
+        group = gpu_devices.DEVICE_GROUP_BY_RUNTIME[row["runtime"]]
+        key = int.from_bytes(hashlib.sha256(("gpu-reservation:" + group).encode()).digest()[:8], "big", signed=True)
+        await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+        current = datetime.now(tz=UTC)
+        active = await conn.execute(select(runtime_reservations).where(and_(
+            runtime_reservations.c.runtime.in_(gpu_devices.for_group(group)),
+            runtime_reservations.c.status == "active",
+            runtime_reservations.c.expires_at > current,
+        )))
+        for item in active.mappings():
+            if not runtime_reservation_matches_request(dict(item), row["owner_id"], row["runtime"],
+                                                       row["resolved_model_version"], now=current):
+                raise gpu_devices.ReservationConflict(dict(item))
         await conn.execute(insert(runtime_reservations).values(**row))
     return row
 
@@ -3958,13 +3982,13 @@ async def acquire_redis_scheduler_owner(owner: str, epoch: int, ttl_seconds: int
     lease_value = redis_lease_value(owner, epoch)
     ttl_ms = max(1, int(ttl_seconds * 1000))
     try:
-        acquired = bool(await scheduler_redis_client.set(SCHEDULER_REDIS_LEASE_KEY, lease_value, px=ttl_ms, nx=True))
+        acquired = bool(await scheduler_redis_client.set(redis_scheduler_key(gpu_devices.group_of(owner)), lease_value, px=ttl_ms, nx=True))
         if acquired:
             return {"enabled": True, "acquired": True, "owner": owner, "epoch": epoch, "renewed": False}
-        renewed = redis_eval_succeeded(await scheduler_redis_client.eval(SCHEDULER_REDIS_RENEW_SCRIPT, 1, SCHEDULER_REDIS_LEASE_KEY, lease_value, ttl_ms))
+        renewed = redis_eval_succeeded(await scheduler_redis_client.eval(SCHEDULER_REDIS_RENEW_SCRIPT, 1, redis_scheduler_key(gpu_devices.group_of(owner)), lease_value, ttl_ms))
         if renewed:
             return {"enabled": True, "acquired": True, "owner": owner, "epoch": epoch, "renewed": True}
-        current = await scheduler_redis_client.get(SCHEDULER_REDIS_LEASE_KEY)
+        current = await scheduler_redis_client.get(redis_scheduler_key(gpu_devices.group_of(owner)))
         current_owner = redis_lease_owner(current)
         current_epoch = redis_lease_epoch(current)
         return {"enabled": True, "acquired": False, "current_owner": current_owner, "current_epoch": current_epoch, "current_value": current}
@@ -3972,11 +3996,11 @@ async def acquire_redis_scheduler_owner(owner: str, epoch: int, ttl_seconds: int
         return {"enabled": True, "acquired": False, "error": exc.__class__.__name__}
 
 
-async def get_redis_scheduler_owner() -> dict[str, Any]:
+async def get_redis_scheduler_owner(device_group: str = gpu_devices.B1) -> dict[str, Any]:
     if scheduler_redis_client is None:
         return {"enabled": False}
     try:
-        current = await scheduler_redis_client.get(SCHEDULER_REDIS_LEASE_KEY)
+        current = await scheduler_redis_client.get(redis_scheduler_key(device_group))
     except Exception as exc:  # pragma: no cover - exact Redis client exceptions vary by runtime
         return {"enabled": True, "reachable": False, "error": exc.__class__.__name__}
     return {
@@ -3993,10 +4017,10 @@ async def release_redis_scheduler_owner(owner: str, epoch: int) -> dict[str, Any
         return {"enabled": False, "released": True}
     lease_value = redis_lease_value(owner, epoch)
     try:
-        released = redis_eval_succeeded(await scheduler_redis_client.eval(SCHEDULER_REDIS_RELEASE_SCRIPT, 1, SCHEDULER_REDIS_LEASE_KEY, lease_value))
+        released = redis_eval_succeeded(await scheduler_redis_client.eval(SCHEDULER_REDIS_RELEASE_SCRIPT, 1, redis_scheduler_key(gpu_devices.group_of(owner)), lease_value))
         if released:
             return {"enabled": True, "released": True, "owner": owner, "epoch": epoch}
-        current = await scheduler_redis_client.get(SCHEDULER_REDIS_LEASE_KEY)
+        current = await scheduler_redis_client.get(redis_scheduler_key(gpu_devices.group_of(owner)))
         if current is None:
             return {"enabled": True, "released": True, "owner": owner, "epoch": epoch, "already_expired": True}
         current_owner = redis_lease_owner(current)
@@ -4012,15 +4036,15 @@ async def acquire_postgres_scheduler_owner(owner: str, ttl_seconds: int) -> dict
     now = datetime.now(tz=UTC)
     expires = now + timedelta(seconds=ttl_seconds)
     async with engine.begin() as conn:
-        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).with_for_update())
         row = result.mappings().first()
         if row is None:
-            values = {"id": "gpu", "owner": owner, "epoch": 1, "lease_expires_at": expires, "updated_at": now}
+            values = {"id": scheduler_key(owner), "owner": owner, "epoch": 1, "lease_expires_at": expires, "updated_at": now}
             inserted = await conn.execute(pg_insert(scheduler_owner).values(**values)
                 .on_conflict_do_nothing(index_elements=[scheduler_owner.c.id]).returning(scheduler_owner.c.id))
             if inserted.first() is not None:
                 return {**values, "acquired": True}
-            result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+            result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).with_for_update())
             row = result.mappings().one()
         current = dict(row)
         expired = current["lease_expires_at"] <= now
@@ -4032,8 +4056,8 @@ async def acquire_postgres_scheduler_owner(owner: str, ttl_seconds: int) -> dict
                 "lease_expires_at": expires,
                 "updated_at": now,
             }
-            await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(**values))
-            return {"id": "gpu", **values, "acquired": True}
+            await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).values(**values))
+            return {"id": scheduler_key(owner), **values, "acquired": True}
         return {**current, "acquired": False}
 
 
@@ -4044,7 +4068,7 @@ async def acquire_scheduler_owner(owner: str, ttl_seconds: int) -> dict[str, Any
     redis_lease = await acquire_redis_scheduler_owner(owner, int(row["epoch"]), ttl_seconds)
     if redis_lease.get("acquired"):
         return {**row, "redis_lease": redis_lease}
-    postgres_release = await release_postgres_scheduler_owner(owner)
+    postgres_release = await release_postgres_scheduler_owner(owner, int(row["epoch"]))
     return {
         **row,
         "acquired": False,
@@ -4055,15 +4079,15 @@ async def acquire_scheduler_owner(owner: str, ttl_seconds: int) -> dict[str, Any
     }
 
 
-async def get_scheduler_owner() -> dict[str, Any] | None:
+async def get_scheduler_owner(device_group: str = gpu_devices.B1) -> dict[str, Any] | None:
     if engine is None:
         raise RuntimeError("database engine is not configured")
     async with engine.connect() as conn:
-        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu"))
+        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == gpu_devices.LEASE_IDS[device_group]))
         row = result.mappings().first()
     if row is None:
         return None
-    return {**dict(row), "redis_lease": await get_redis_scheduler_owner()}
+    return {**dict(row), "redis_lease": await get_redis_scheduler_owner(device_group)}
 
 
 async def release_postgres_scheduler_owner(owner: str, expected_epoch: int | None = None) -> dict[str, Any] | None:
@@ -4071,7 +4095,7 @@ async def release_postgres_scheduler_owner(owner: str, expected_epoch: int | Non
         raise RuntimeError("database engine is not configured")
     now = datetime.now(tz=UTC)
     async with engine.begin() as conn:
-        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).with_for_update())
         row = result.mappings().first()
         if row is None:
             return None
@@ -4079,7 +4103,7 @@ async def release_postgres_scheduler_owner(owner: str, expected_epoch: int | Non
         if current["owner"] != owner or (expected_epoch is not None and current["epoch"] != expected_epoch):
             return {**current, "released": False}
         values = {"lease_expires_at": now, "updated_at": now}
-        await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(**values))
+        await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).values(**values))
         return {**current, **values, "released": True}
 
 
@@ -4088,7 +4112,7 @@ async def release_scheduler_owner(owner: str, expected_epoch: int | None = None)
         if engine is None:
             raise RuntimeError("database engine is not configured")
         async with engine.begin() as conn:
-            result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+            result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).with_for_update())
             row = result.mappings().first()
             if row is None or row["owner"] != owner or row["epoch"] != expected_epoch:
                 return {"released": False}
@@ -4096,7 +4120,7 @@ async def release_scheduler_owner(owner: str, expected_epoch: int | None = None)
             if not redis_result.get("released"):
                 return {**dict(row), "released": False, "redis_lease": redis_result}
             now = datetime.now(tz=UTC)
-            await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(
+            await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).values(
                 lease_expires_at=now, updated_at=now))
             return {**dict(row), "released": True, "redis_lease": redis_result}
     row = await release_postgres_scheduler_owner(owner)
@@ -4116,7 +4140,7 @@ async def renew_scheduler_owner(owner: str, ttl_seconds: int, expected_epoch: in
     if engine is None:
         raise RuntimeError("database engine is not configured")
     async with engine.begin() as conn:
-        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).with_for_update())
         row = result.mappings().first()
         now = datetime.now(tz=UTC)
         if (row is None or row["owner"] != owner or row["lease_expires_at"] <= now
@@ -4125,7 +4149,7 @@ async def renew_scheduler_owner(owner: str, ttl_seconds: int, expected_epoch: in
         if scheduler_redis_client is not None:
             try:
                 renewed = redis_eval_succeeded(await scheduler_redis_client.eval(
-                    SCHEDULER_REDIS_RENEW_SCRIPT, 1, SCHEDULER_REDIS_LEASE_KEY,
+                    SCHEDULER_REDIS_RENEW_SCRIPT, 1, redis_scheduler_key(gpu_devices.group_of(owner)),
                     redis_lease_value(owner, int(row["epoch"])), max(1, int(ttl_seconds * 1000)),
                 ))
             except Exception:
@@ -4133,7 +4157,7 @@ async def renew_scheduler_owner(owner: str, ttl_seconds: int, expected_epoch: in
             if not renewed:
                 return {"acquired": False, "renewed": False}
         expires = now + timedelta(seconds=ttl_seconds)
-        await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(
+        await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == scheduler_key(owner)).values(
             lease_expires_at=expires, updated_at=now,
         ))
         return {**dict(row), "lease_expires_at": expires, "acquired": True, "renewed": True}

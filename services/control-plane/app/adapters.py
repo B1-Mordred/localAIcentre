@@ -8,6 +8,7 @@ from typing import Any, Callable
 from urllib.parse import unquote, urlparse, urlunparse
 
 from .catalog import CatalogAlias, operation_is_supported
+from .gpu_devices import DEVICE_GROUP_BY_RUNTIME
 
 ADAPTER_CONTRACT_VERSION = "b1-runtime-adapter/v1alpha1"
 
@@ -238,7 +239,7 @@ class RuntimeAdapter:
         return {"Authorization": f"Bearer {self.api_key}"}
 
     def httpx_client_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"trust_env": False} if self.private_lan else {}
+        kwargs: dict[str, Any] = {"trust_env": False} if self.private_lan or self.name == "strata" else {}
         if self.tls_ca_file:
             kwargs["verify"] = self.tls_ca_file
         return kwargs
@@ -303,7 +304,7 @@ class RuntimeAdapter:
         }
 
     def adapter_contract(self) -> dict[str, Any]:
-        scheduler_surface = "global-gpu-lease" if self.requires_gpu and not self.external else "cpu-or-external"
+        scheduler_surface = "device-gpu-lease" if self.requires_gpu and not self.external else "cpu-or-external"
         if self.openai_compatible:
             submit_surface = "openai-compatible-http"
         elif self.native_api:
@@ -326,6 +327,7 @@ class RuntimeAdapter:
             "version": ADAPTER_CONTRACT_VERSION,
             "surfaces": {
                 "scheduler": scheduler_surface,
+                "device_group": DEVICE_GROUP_BY_RUNTIME.get(self.name),
                 "submit": submit_surface,
                 "events": events,
                 "runtime_control": runtime_control,
@@ -378,7 +380,7 @@ class RuntimeAdapter:
         # hour.  A shorter client read timeout abandons a request that the
         # parallel-one worker may already be processing and must not be
         # replayed.  Other runtimes retain the bounded compatibility timeout.
-        request_timeout_seconds = timeout_seconds if timeout_seconds is not None else (3700.0 if self.private_lan else 120.0)
+        request_timeout_seconds = timeout_seconds if timeout_seconds is not None else (3700.0 if self.private_lan else 900.0 if self.name == "strata" else 120.0)
         async with httpx.AsyncClient(timeout=request_timeout_seconds, **self.httpx_client_kwargs()) as client:
             response = await client.post(self.openai_url(path), json=payload, headers=headers)
         response_headers = {
@@ -493,6 +495,8 @@ def build_runtime_registry(
     lan_deepseek_worker_allowed_cidrs: tuple[str, ...] = (),
     lan_deepseek_worker_tls_ca_file: str = "",
     lan_deepseek_worker_api_key: str = "",
+    strata_url: str = "",
+    strata_token: str = "",
     lan_qwen_worker_url: str = "",
     lan_qwen_worker_hostname: str = "",
     lan_qwen_worker_allowed_cidrs: tuple[str, ...] = (),
@@ -542,8 +546,19 @@ def build_runtime_registry(
         openai_error = openai_compatible_configuration_error
     if generic_http_configuration_error:
         generic_error = generic_http_configuration_error
+    # A local, opt-in runtime on a dedicated internal network. Never forward
+    # a hub credential to an arbitrary or externally configured endpoint.
+    strata = []
+    if strata_url:
+        if strata_url != "http://strata:8000" or not strata_token.strip():
+            raise RuntimeResolutionError("Strata requires the internal service URL and a runtime token")
+        strata.append(RuntimeAdapter(
+            name="strata", base_url=strata_url, modalities=("llm",), operations=("chat",),
+            requires_gpu=True, health_path="/readyz", openai_compatible=True, api_key=strata_token.strip(),
+        ))
     return RuntimeRegistry(
         [
+            *strata,
             RuntimeAdapter(
                 name="localai",
                 base_url=localai_url,

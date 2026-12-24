@@ -80,6 +80,8 @@ class Settings:
     database_url: str
     redis_url: str
     localai_url: str
+    strata_url: str
+    strata_token: str
     lan_localai_worker_url: str
     lan_localai_worker_hostname: str
     lan_localai_worker_allowed_cidrs: tuple[str, ...]
@@ -259,6 +261,8 @@ def load_settings() -> Settings:
         database_url=database_url,
         redis_url=os.getenv("REDIS_URL", "redis://redis:6379/0"),
         localai_url=os.getenv("LOCALAI_URL", "http://localai:8000"),
+        strata_url=os.getenv("B1_STRATA_URL", "").strip().rstrip("/"),
+        strata_token=_read_secret(os.getenv("B1_STRATA_TOKEN_FILE"), ""),
         lan_localai_worker_url=os.getenv("B1_LAN_LOCALAI_WORKER_URL", ""),
         lan_localai_worker_hostname=os.getenv("B1_LAN_LOCALAI_WORKER_HOSTNAME", ""),
         lan_localai_worker_allowed_cidrs=_words("B1_LAN_LOCALAI_WORKER_ALLOWED_CIDRS", ""),
