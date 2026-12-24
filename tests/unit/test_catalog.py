@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "services" / "control-plane"))
 
+from app.catalog import OPERATION_ALIASES, RUNTIME_NAMES  # noqa: E402
 from app.catalog import CatalogError, load_catalog, parse_manifest_payload, runtime_smoke_summary_for_manifest  # noqa: E402
 from app.scheduler import ResourcePolicy  # noqa: E402
 
@@ -48,6 +49,24 @@ class CatalogTests(unittest.TestCase):
     def setUp(self) -> None:
         self.policy = ResourcePolicy()
         self.catalog = load_catalog(ROOT / "model-catalog", self.policy)
+
+    def test_public_manifest_schema_tracks_supported_runtimes_and_operations(self) -> None:
+        schema = ROOT / "model-catalog" / "schemas" / "model-manifest.schema.json"
+        props = json.loads(schema.read_text(encoding="utf-8"))["properties"]
+        smoke = props["runtime_smoke"]
+        run = props["measurements"]["properties"]["runs"]["items"]["properties"]
+        self.assertSetEqual(set(props["runtimes"]["items"]["enum"]), RUNTIME_NAMES)
+        self.assertSetEqual(set(props["runtime_adapter_versions"]["propertyNames"]["enum"]), RUNTIME_NAMES)
+        self.assertSetEqual(set(run["runtime"]["enum"]), RUNTIME_NAMES)
+        self.assertSetEqual(set(smoke["properties"]) - {"schema", "description"}, RUNTIME_NAMES)
+        self.assertCountEqual([rule["required"] for rule in smoke["anyOf"]], [[name] for name in RUNTIME_NAMES])
+
+        supported = set()
+        for operations in OPERATION_ALIASES.values():
+            for name, aliases in operations.items():
+                supported.add(name)
+                supported.update(aliases)
+        self.assertCountEqual(props["operations"]["items"]["enum"], supported)
 
     def test_seed_aliases_load_from_manifests(self) -> None:
         models = self.catalog.to_openai_list()["data"]

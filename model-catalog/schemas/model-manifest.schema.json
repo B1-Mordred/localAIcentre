@@ -31,7 +31,9 @@
       "items": {
         "type": "string",
         "enum": [
+          "audio-driven-talking-head",
           "audio-speech",
+          "audio-to-lip",
           "audio-transcription",
           "audio-transcriptions",
           "background-removal",
@@ -57,6 +59,8 @@
           "inpainting",
           "inpainting-outpainting",
           "interpolation",
+          "lip-sync",
+          "lipsync",
           "native-workflow",
           "outpaint",
           "outpainting",
@@ -65,6 +69,9 @@
           "speech",
           "speech-to-text",
           "stt",
+          "studio-panel-shot",
+          "studio-seated-character",
+          "talking-head-lipsync",
           "text-generation",
           "text-to-image",
           "text-to-speech",
@@ -74,6 +81,8 @@
           "tts",
           "upscale",
           "upscaling",
+          "video-edit",
+          "video-editing",
           "video-generation",
           "video-image",
           "vision",
@@ -115,7 +124,7 @@
     },
     "runtimes": {
       "type": "array",
-      "items": { "type": "string", "enum": ["localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+      "items": { "type": "string", "enum": ["localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-p40-wangp", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"] },
       "minItems": 1,
       "uniqueItems": true
     },
@@ -216,7 +225,7 @@
     },
     "runtime_adapter_versions": {
       "type": "object",
-      "propertyNames": { "enum": ["localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+      "propertyNames": { "enum": ["localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-p40-wangp", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"] },
       "additionalProperties": { "type": "string", "minLength": 1 }
     },
     "companion_files": {
@@ -260,6 +269,8 @@
         "lan-localai-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-deepseek-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-qwen-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
+        "lan-p40-media": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
+        "lan-p40-wangp": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-facefusion-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "comfyui": {
           "allOf": [
@@ -269,6 +280,7 @@
         },
         "voicebox": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "audio-cpu": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
+        "panel-cpu": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "openai-compatible": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "generic-http": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" }
       },
@@ -279,10 +291,13 @@
         { "required": ["lan-localai-worker"] },
         { "required": ["lan-deepseek-worker"] },
         { "required": ["lan-qwen-worker"] },
+        { "required": ["lan-p40-media"] },
+        { "required": ["lan-p40-wangp"] },
         { "required": ["lan-facefusion-worker"] },
         { "required": ["comfyui"] },
         { "required": ["voicebox"] },
         { "required": ["audio-cpu"] },
+        { "required": ["panel-cpu"] },
         { "required": ["openai-compatible"] },
         { "required": ["generic-http"] }
       ],
@@ -339,7 +354,7 @@
               "id": { "type": "string", "minLength": 1 },
               "type": { "type": "string", "minLength": 1 },
               "status": { "type": "string", "enum": ["ok", "warning", "failed", "skipped", "unconfirmed"] },
-              "runtime": { "type": "string", "enum": ["localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+              "runtime": { "type": "string", "enum": ["localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-p40-wangp", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"] },
               "model_alias": { "type": "string", "minLength": 1 },
               "resolved_model_version": { "type": "string", "minLength": 1 },
               "started_at": { "type": "string", "format": "date-time" },
