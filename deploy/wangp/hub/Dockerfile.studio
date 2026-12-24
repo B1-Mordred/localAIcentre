@@ -1,0 +1,4 @@
+# No alternate port or stripped nginx configuration. Keep previous chunks for open tabs.
+ARG STUDIO_BASE=b1-ai-hub/media-studio:comfy-p40-20261224@sha256:099eb4b5ef0844d3888f6251b8b294fcaf29a70a91c1572abe49195e76258594
+FROM ${STUDIO_BASE}
+COPY dist /usr/share/nginx/html

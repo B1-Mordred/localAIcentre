@@ -509,6 +509,7 @@ def build_runtime_registry(
     lan_p40_media_allowed_cidrs: tuple[str, ...] = (),
     lan_p40_media_tls_ca_file: str = "",
     lan_p40_media_api_key: str = "",
+    lan_p40_wangp_enabled: bool = False,
 ) -> RuntimeRegistry:
     openai_url, openai_error = validate_external_runtime_base_url(openai_compatible_base_url)
     generic_url, generic_error = validate_external_runtime_base_url(generic_http_base_url)
@@ -544,6 +545,7 @@ def build_runtime_registry(
     )
     if not lan_p40_media_tls_ca_file.strip():
         lan_media_error = lan_media_error or "LAN runtime CA file is not configured"
+    wangp_error = lan_media_error or (None if lan_p40_media_api_key.strip() else "runtime control credential is not configured")
     if openai_compatible_configuration_error:
         openai_error = openai_compatible_configuration_error
     if generic_http_configuration_error:
@@ -657,6 +659,22 @@ def build_runtime_registry(
                 native_api=True,
                 health_path="/system_stats",
             ),
+            *([RuntimeAdapter(
+                name="lan-p40-wangp",
+                base_url=lan_media_url,
+                modalities=("video",),
+                operations=("image-to-video", "video-generation"),
+                requires_gpu=True,
+                native_api=True,
+                health_path="/wangp/healthz",
+                configured=wangp_error is None,
+                configuration_error=wangp_error,
+                api_key=lan_p40_media_api_key.strip(),
+                tls_ca_file=lan_p40_media_tls_ca_file.strip(),
+                private_lan=True,
+                approved_hostname=lan_p40_media_hostname.strip().lower().rstrip("."),
+                approved_cidrs=tuple(lan_p40_media_allowed_cidrs),
+            )] if lan_p40_wangp_enabled else []),
             RuntimeAdapter(
                 name="lan-p40-media",
                 base_url=lan_media_url,

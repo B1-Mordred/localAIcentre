@@ -2855,6 +2855,7 @@ async def claim_next_job(
     claimed_progress: int = 50,
     claimable_states: list[str] | None = None,
     respect_runtime_reservations: bool = False,
+    defer_wangp: bool = False,
 ) -> dict[str, Any] | None:
     if engine is None:
         raise RuntimeError("database engine is not configured")
@@ -2876,6 +2877,9 @@ async def claim_next_job(
             )
             active_reservations = [dict(row) for row in reservation_result.mappings().all()]
         filters = [jobs.c.state.in_(states), jobs.c.runtime.in_(runtime_names)]
+        if defer_wangp:
+            # Keep ALL reservation/lock checks above; defer just the hot worker.
+            filters.append(jobs.c.runtime != "lan-p40-wangp")
         for runtime, group in runtime_groups.items():
             campaign_id = locked_groups.get(group)
             if campaign_id and runtime in runtime_names:
@@ -2910,8 +2914,19 @@ async def claim_next_job(
         if row is None:
             return None
         values = {"state": claimed_state, "stage": claimed_stage, "progress": claimed_progress, "updated_at": now}
+        if row.get("runtime") == "lan-p40-wangp" and claimed_state == "waiting_for_gpu":
+            values["progress"] = 11
         await conn.execute(update(jobs).where(jobs.c.id == row["id"]).values(**values))
         return {**row, **values}
+
+
+async def mark_wangp_cooling(job_id: str) -> None:
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    async with engine.begin() as conn:
+        await conn.execute(update(jobs).where(
+            jobs.c.id == job_id, jobs.c.runtime == "lan-p40-wangp", jobs.c.state == "waiting_for_gpu",
+        ).values(stage="wangp_cooling", updated_at=datetime.now(tz=UTC)))
 
 
 async def mark_interrupted_jobs_recovery_required_report(runtime_names: list[str]) -> dict[str, Any]:

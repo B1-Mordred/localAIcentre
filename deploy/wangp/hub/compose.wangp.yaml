@@ -1,0 +1,10 @@
+# A final B1 overlay. Both images must be built and digest-pinned first.
+services:
+  control-plane:
+    image: ${B1_WANGP_CONTROL_IMAGE:?provide a validated local control-plane digest}
+    pull_policy: never
+    environment:
+      B1_LAN_P40_WANGP_ENABLED: "true"
+  media-studio:
+    image: ${B1_WANGP_STUDIO_IMAGE:?provide a validated local studio digest}
+    pull_policy: never

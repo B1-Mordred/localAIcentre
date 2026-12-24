@@ -8,7 +8,7 @@ LOCAL_RUNTIMES = ("localai", "comfyui", "voicebox", "lipsync", "strata", "bienen
 PRIVATE_CHAT_RUNTIMES = frozenset({"strata", "bienenelfe"})
 REMOTE_RUNTIMES = (
     "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker",
-    "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker",
+    "lan-p40-media", "lan-p40-wangp", "lan-pinokio-worker", "lan-facefusion-worker",
 )
 DEVICE_GROUP_BY_RUNTIME = {
     **dict.fromkeys(LOCAL_RUNTIMES, B1),

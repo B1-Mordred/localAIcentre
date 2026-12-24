@@ -40,6 +40,7 @@ from . import acceptance
 from . import comfyui_native
 from .workflows import check_comfy_graph, required_comfy_runtime
 from . import database, gpu_devices
+from . import wangp
 from . import agent_run_lifecycle
 from . import artifact_retention
 from . import audit as audit_policy
@@ -3694,6 +3695,7 @@ def runtime_registry_snapshot() -> RuntimeRegistry:
             lan_qwen_worker_tls_ca_file=settings.lan_qwen_worker_tls_ca_file,
             lan_qwen_worker_api_key=settings.runtime_control_token,
             lan_p40_media_url=settings.lan_p40_media_url,
+            lan_p40_wangp_enabled=settings.lan_p40_wangp_enabled,
             lan_p40_media_hostname=settings.lan_p40_media_hostname,
             lan_p40_media_allowed_cidrs=settings.lan_p40_media_allowed_cidrs,
             lan_p40_media_tls_ca_file=settings.lan_p40_media_tls_ca_file,
@@ -5216,6 +5218,7 @@ def scheduler_runtime_urls() -> dict[str, str]:
         "lan-deepseek-worker": settings.lan_deepseek_worker_url,
         "lan-qwen-worker": settings.lan_qwen_worker_url,
         "lan-p40-media": f"{p40_media_url}/media" if p40_media_url else "",
+        **({wangp.RUNTIME: f"{p40_media_url}/wangp"} if settings.lan_p40_wangp_enabled and p40_media_url else {}),
         "lan-pinokio-worker": settings.lan_pinokio_worker_url,
         "lan-facefusion-worker": settings.lan_facefusion_worker_url,
         "comfyui": settings.comfyui_url,
@@ -5246,6 +5249,7 @@ def runtime_control_runner(lease_ttl_seconds: int | None = None) -> GpuJobRunner
             "lan-deepseek-worker": settings.lan_deepseek_worker_tls_ca_file,
             "lan-qwen-worker": settings.lan_qwen_worker_tls_ca_file,
             "lan-p40-media": settings.lan_p40_media_tls_ca_file,
+            wangp.RUNTIME: settings.lan_p40_media_tls_ca_file,
             "lan-pinokio-worker": settings.lan_pinokio_worker_tls_ca_file,
             "lan-facefusion-worker": settings.lan_facefusion_worker_tls_ca_file,
         },
@@ -9013,6 +9017,7 @@ async def startup() -> None:
                     "lan-deepseek-worker": settings_for_startup.lan_deepseek_worker_tls_ca_file,
                     "lan-qwen-worker": settings_for_startup.lan_qwen_worker_tls_ca_file,
                     "lan-p40-media": settings_for_startup.lan_p40_media_tls_ca_file,
+                    wangp.RUNTIME: settings_for_startup.lan_p40_media_tls_ca_file,
                     "lan-pinokio-worker": settings_for_startup.lan_pinokio_worker_tls_ca_file,
                     "lan-facefusion-worker": settings_for_startup.lan_facefusion_worker_tls_ca_file,
                 },
@@ -17881,6 +17886,8 @@ async def video_generations(
             return openai_image_job_response(existing)
     require_not_in_maintenance("videos/generations")
     resolution = resolve_catalog_alias_for_auth(model, "video", auth, runtime_policy, operation="text-to-video")
+    if model in wangp.MODES or resolution.runtime == wangp.RUNTIME:
+        raise HTTPException(status_code=422, detail="Use /v1/media/jobs for WanGP text-to-video")
     job_payload, _ = await attach_default_comfyui_workflow_if_needed(auth, job_payload, resolution)
     job = await create_job_record(
         auth.subject_id,
@@ -17911,6 +17918,10 @@ async def image_to_video(
     runtime_policy = payload.get("runtime_policy") if isinstance(payload.get("runtime_policy"), str) else "any"
     priority = media_job_string_extension(payload, "priority", "video")
     resolution = resolve_catalog_alias_for_auth(model, "video", auth, runtime_policy, operation="image-to-video")
+    if model in wangp.MODES or resolution.runtime == wangp.RUNTIME:
+        # This route only enforces inference:write, not the private workflow
+        # and owner checks required before a GPU lease can be taken.
+        raise HTTPException(status_code=422, detail="Use /v1/media/uploads and /v1/media/jobs for WanGP I2V")
     # This convenience endpoint stages a directly uploaded image.  Convert it
     # into the same internal representation used by the managed upload-ID API.
     staged_source = payload.get("image")
@@ -17977,6 +17988,57 @@ async def media_upload_create(
     return {"input": reference, "reference": reference}
 
 
+def prepare_wangp_request(auth: AuthContext, payload: MediaJobCreate) -> MediaJobCreate:
+    if (payload.model not in wangp.MODES or payload.modality != "video"
+            or payload.operation != wangp.MODES[payload.model][1]):
+        raise HTTPException(status_code=422, detail="WanGP operation must match its model")
+    data = payload.input
+    if "workflow_id" in data or "workflow_version" in data or "parameters" in data:
+        if (set(data) != {"workflow_id", "workflow_version", "parameters"} or data["workflow_id"] != payload.model
+                or data["workflow_version"] != wangp.VERSION or not isinstance(data["parameters"], dict)):
+            raise HTTPException(status_code=422, detail="Expected only approved WanGP workflow parameters")
+        data = data["parameters"]
+    params = dict(data)
+    if "width" in params and "height" in params and "resolution" not in params:
+        width, height = params.pop("width"), params.pop("height")
+        if type(width) is not int or type(height) is not int:
+            raise HTTPException(status_code=422, detail="Expected integer width and height")
+        params["resolution"] = f"{width}x{height}"
+    try:
+        wangp.validate(params, payload.model)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if payload.model == wangp.ALIAS:
+        ref = private_upload_reference(auth, params["source_image"], "source_image", {"image/png"})
+        if ref["bytes"] > 8 * 1024**2:
+            raise HTTPException(status_code=413, detail="WanGP PNG limit is 8 MiB")
+        params["source_image"] = ref
+    return payload.model_copy(update={"input": {"workflow_id": payload.model,
+                                                "workflow_version": wangp.VERSION, "parameters": params}})
+
+
+@app.get("/v1/media/wangp/{asset:path}", include_in_schema=False)
+async def wangp_studio(asset: str, authorization: str | None = Header(default=None)) -> Response:
+    auth = await authenticate(authorization)
+    if not settings.lan_p40_wangp_enabled:
+        raise HTTPException(status_code=404, detail="WanGP is not enabled")
+    require_scope(auth, "jobs:read")
+    require_scope(auth, "jobs:write")
+    if auth.role.value not in {"admin", "operator", "creator", "service"}:
+        raise HTTPException(status_code=403, detail="Private media role required")
+    path = wangp.ui_file(asset)
+    if not path:
+        raise HTTPException(status_code=404, detail="Unavailable WanGP asset")
+    return FileResponse(path, headers={
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; connect-src 'self'; "
+                                   "img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+                                   "font-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+    })
+
+
 @app.post("/v1/media/jobs", status_code=202)
 async def media_job_create(
     payload: MediaJobCreate,
@@ -17991,6 +18053,10 @@ async def media_job_create(
     if normalized_idempotency_key and not benchmark_campaign:
         existing = await database.get_job_by_idempotency_key(auth.subject_id, normalized_idempotency_key)
         if existing is not None:
+            if payload.model in wangp.MODES:
+                # The durable identity contains the owner-verified reference, not
+                # the browser's upload ID. Resolve before checking a replay too.
+                payload = prepare_wangp_request(auth, payload)
             ensure_idempotent_job_matches(existing, payload)
             return public_job(existing)
     require_not_in_maintenance("media/jobs")
@@ -18002,11 +18068,21 @@ async def media_job_create(
     await validate_studio_panel_seated_references(auth, payload)
     await validate_scene_conditioned_panel_reference(auth, payload)
     payload = resolve_managed_video_image_source(auth, payload)
+    if payload.model in wangp.MODES:
+        if not settings.lan_p40_wangp_enabled:
+            raise HTTPException(status_code=404, detail="WanGP is not enabled")
+        if benchmark_campaign:
+            raise HTTPException(status_code=422, detail="Private WanGP uploads require the original job owner")
+        payload = prepare_wangp_request(auth, payload)
     workflow = await enforce_workflow_backed_media_job(auth, payload)
     resolution = resolve_catalog_alias_for_auth(payload.model, payload.modality, auth, payload.runtime_policy, operation=payload.operation)
     if workflow is None:
         payload, workflow = await attach_default_comfyui_workflow_if_needed(auth, payload, resolution)
     enforce_workflow_backend_policy(workflow, resolution)
+    if wangp.RUNTIME == resolution.runtime or payload.model in wangp.MODES:
+        if (resolution.runtime != wangp.RUNTIME or payload.model not in wangp.MODES or not workflow
+                or workflow.get("backend_policy") != "non-comfy-only"):
+            raise HTTPException(status_code=422, detail="Use an approved WanGP workflow")
     if resolution.runtime == "lan-p40-media" and payload.modality == "video" and not is_talking_head_lipsync_request(payload):
         if not workflow or workflow.get("backend_policy") != "comfyui-only" or set(payload.input) - {"workflow_id", "workflow_version", "parameters"}:
             raise HTTPException(status_code=422, detail="Only approved P40 video workflow parameters are accepted")
@@ -18065,6 +18141,22 @@ async def media_job_get(job_id: str, authorization: str | None = Header(default=
         raise HTTPException(status_code=404, detail="job not found")
     require_job_owner_or_admin(auth, job)
     return public_job(job)
+
+
+@app.get("/v1/media/jobs/{job_id}/preview")
+async def media_wangp_preview(job_id: str, authorization: str | None = Header(default=None)) -> Response:
+    auth = await authenticate(authorization)
+    require_scope(auth, "jobs:read")
+    job = await database.get_job(job_id)
+    if not job or job.get("runtime") != wangp.RUNTIME:
+        raise HTTPException(status_code=404, detail="No WanGP preview")
+    require_job_owner_or_admin(auth, job)
+    try:
+        content = await wangp.preview(runtime_control_runner(15), job)
+    except httpx.HTTPError:
+        content = None
+    return Response(content, status_code=200 if content else 204, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, no-store"})
 
 
 @app.delete("/v1/media/jobs/{job_id}")

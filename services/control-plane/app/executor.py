@@ -26,7 +26,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
 
 from . import database
 from . import comfyui_native
-from . import gpu_devices, media_artifacts
+from . import gpu_devices, media_artifacts, wangp
 from . import model_lifecycle
 from . import secret_store
 from . import voice_profiles as voice_profile_policy
@@ -599,6 +599,9 @@ class GpuJobRunner:
         self.recovery_timeout_seconds = max(1, recovery_timeout_seconds)
         self.default_idle_timeout_seconds = max(0, int(default_idle_timeout_seconds))
         self.runtime_urls = {key: value.rstrip("/") for key, value in (runtime_urls or {}).items() if value}
+        self._wangp_recheck_at = 0.0
+        if wangp.RUNTIME in self.runtime_names and wangp.RUNTIME not in self.runtime_urls:
+            self.runtime_names.remove(wangp.RUNTIME)
         self.runtime_tls_ca_files = {key: value for key, value in (runtime_tls_ca_files or {}).items() if value}
         self.comfyui_poll_seconds = max(1, comfyui_poll_seconds)
         self.comfyui_completion_timeout_seconds = max(30, comfyui_completion_timeout_seconds)
@@ -1146,7 +1149,7 @@ class GpuJobRunner:
 
     async def record_runtime_idle_for_job(self, job: dict[str, Any], details: dict[str, Any] | None = None) -> dict[str, Any] | None:
         runtime = gpu_runtime_for_job(job)
-        ephemeral = runtime == "lipsync"
+        ephemeral = runtime in {"lipsync", wangp.RUNTIME}
         return await self.upsert_runtime_state(
             {
                 "runtime": runtime,
@@ -3737,10 +3740,15 @@ class GpuJobRunner:
             claimed_progress=20,
             claimable_states=[JobState.QUEUED.value, JobState.WAITING_FOR_GPU.value],
             respect_runtime_reservations=True,
+            defer_wangp=self._wangp_recheck_at > monotonic(),
         )
         if job is None:
             return await self.unload_expired_idle_runtime()
         if await self.interactive_waiter_pending():
+            return False
+        if job.get("runtime") == wangp.RUNTIME and await wangp.cooling(self):
+            self._wangp_recheck_at = monotonic() + 15
+            await database.mark_wangp_cooling(job["id"])
             return False
         return await self.run_leased_job(job)
 
@@ -3750,6 +3758,8 @@ class GpuJobRunner:
         if not lease.get("acquired"):
             return False
         epoch = int(lease["epoch"])
+        if job.get("runtime") == wangp.RUNTIME:
+            job["_wangp_epoch"] = epoch
         remote_video = (self.media_runtime_is_remote(job) and job.get("modality") == "video"
                         and not self.is_talking_head_lipsync_job(job))
         category = "video_lease_lost" if remote_video else "gpu_lease_lost"
@@ -3803,7 +3813,10 @@ class GpuJobRunner:
         run_started: float | None = None
         runtime_prepared = False
         try:
-            for state, stage, progress in GPU_STATE_STEPS:
+            for index, (state, stage, progress) in enumerate(GPU_STATE_STEPS):
+                if job["runtime"] == wangp.RUNTIME:
+                    # Preserve the renderer's own denoising progress (20–84%).
+                    progress = 12 + index
                 if await self.cancel_if_requested(job["id"]):
                     return True
                 update_payload: dict[str, Any] = {"state": state.value, "stage": stage, "progress": progress}
@@ -3826,6 +3839,12 @@ class GpuJobRunner:
                         job["load_time_ms"] = load_time_ms
                         await database.update_job(job["id"], load_time_ms=load_time_ms)
             if await self.cancel_if_requested(job["id"]):
+                if run_started is not None:
+                    await database.update_job(job["id"], run_time_ms=elapsed_milliseconds(run_started))
+                return True
+            if job["runtime"] == wangp.RUNTIME:
+                await wangp.run(self, job)
+                await self.record_peak_resources(job)
                 if run_started is not None:
                     await database.update_job(job["id"], run_time_ms=elapsed_milliseconds(run_started))
                 return True
@@ -3948,6 +3967,11 @@ class GpuJobRunner:
                 failure_update["run_time_ms"] = elapsed_milliseconds(run_started)
             await database.update_job(job["id"], **failure_update)
             await self.record_peak_resources(job)
+        except wangp.RecoveryRequired as exc:
+            await database.update_job(
+                job["id"], state=JobState.RECOVERY_REQUIRED.value,
+                stage="wangp_recovery_required", failure_category="wangp_recovery_required",
+                failure_message=str(exc)[:500])
         except LipsyncRuntimeFailure as exc:
             failure_update: dict[str, Any] = {
                 "state": JobState.FAILED.value,

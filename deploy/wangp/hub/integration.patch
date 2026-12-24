@@ -1,0 +1,1059 @@
+diff --git a/services/control-plane/app/adapters.py b/services/control-plane/app/adapters.py
+--- a/services/control-plane/app/adapters.py
++++ b/services/control-plane/app/adapters.py
+@@ -507,6 +507,7 @@
+     lan_p40_media_allowed_cidrs: tuple[str, ...] = (),
+     lan_p40_media_tls_ca_file: str = "",
+     lan_p40_media_api_key: str = "",
++    lan_p40_wangp_enabled: bool = False,
+ ) -> RuntimeRegistry:
+     openai_url, openai_error = validate_external_runtime_base_url(openai_compatible_base_url)
+     generic_url, generic_error = validate_external_runtime_base_url(generic_http_base_url)
+@@ -542,6 +543,7 @@
+     )
+     if not lan_p40_media_tls_ca_file.strip():
+         lan_media_error = lan_media_error or "LAN runtime CA file is not configured"
++    wangp_error = lan_media_error or (None if lan_p40_media_api_key.strip() else "runtime control credential is not configured")
+     if openai_compatible_configuration_error:
+         openai_error = openai_compatible_configuration_error
+     if generic_http_configuration_error:
+@@ -650,6 +652,22 @@
+                 native_api=True,
+                 health_path="/system_stats",
+             ),
++            *([RuntimeAdapter(
++                name="lan-p40-wangp",
++                base_url=lan_media_url,
++                modalities=("video",),
++                operations=("image-to-video", "video-generation"),
++                requires_gpu=True,
++                native_api=True,
++                health_path="/wangp/healthz",
++                configured=wangp_error is None,
++                configuration_error=wangp_error,
++                api_key=lan_p40_media_api_key.strip(),
++                tls_ca_file=lan_p40_media_tls_ca_file.strip(),
++                private_lan=True,
++                approved_hostname=lan_p40_media_hostname.strip().lower().rstrip("."),
++                approved_cidrs=tuple(lan_p40_media_allowed_cidrs),
++            )] if lan_p40_wangp_enabled else []),
+             RuntimeAdapter(
+                 name="lan-p40-media",
+                 base_url=lan_media_url,
+diff --git a/services/control-plane/app/gpu_devices.py b/services/control-plane/app/gpu_devices.py
+--- a/services/control-plane/app/gpu_devices.py
++++ b/services/control-plane/app/gpu_devices.py
+@@ -8,7 +8,7 @@
+ PRIVATE_CHAT_RUNTIMES = frozenset({"strata", "bienenelfe"})
+ REMOTE_RUNTIMES = (
+     "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker",
+-    "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker",
++    "lan-p40-media", "lan-p40-wangp", "lan-pinokio-worker", "lan-facefusion-worker",
+ )
+ DEVICE_GROUP_BY_RUNTIME = {
+     **dict.fromkeys(LOCAL_RUNTIMES, B1),
+diff --git a/services/control-plane/app/catalog.py b/services/control-plane/app/catalog.py
+--- a/services/control-plane/app/catalog.py
++++ b/services/control-plane/app/catalog.py
+@@ -11,7 +11,7 @@
+ from .scheduler import AdmissionDecision, CpuResidencyDecision, ResourceEstimate, ResourcePolicy, classify_cpu_residency, classify_resource_fit
+ 
+ 
+-RUNTIME_NAMES = {"localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"}
++RUNTIME_NAMES = {"localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-p40-wangp", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"}
+ CPU_ONLY_RUNTIMES = {"audio-cpu", "panel-cpu"}
+ MODALITIES = {"llm", "vlm", "embedding", "tts", "stt", "image", "video", "workflow"}
+ EXECUTION_MODES = {"hosted-inference", "downloadable", "network-share"}
+diff --git a/services/control-plane/app/main.py b/services/control-plane/app/main.py
+--- a/services/control-plane/app/main.py
++++ b/services/control-plane/app/main.py
+@@ -40,6 +40,7 @@
+ from . import comfyui_native
+ from .workflows import check_comfy_graph, required_comfy_runtime
+ from . import database, gpu_devices
++from . import wangp
+ from . import agent_run_lifecycle
+ from . import artifact_retention
+ from . import audit as audit_policy
+@@ -3692,6 +3693,7 @@
+             lan_qwen_worker_tls_ca_file=settings.lan_qwen_worker_tls_ca_file,
+             lan_qwen_worker_api_key=settings.runtime_control_token,
+             lan_p40_media_url=settings.lan_p40_media_url,
++            lan_p40_wangp_enabled=settings.lan_p40_wangp_enabled,
+             lan_p40_media_hostname=settings.lan_p40_media_hostname,
+             lan_p40_media_allowed_cidrs=settings.lan_p40_media_allowed_cidrs,
+             lan_p40_media_tls_ca_file=settings.lan_p40_media_tls_ca_file,
+@@ -5213,6 +5215,7 @@
+         "lan-deepseek-worker": settings.lan_deepseek_worker_url,
+         "lan-qwen-worker": settings.lan_qwen_worker_url,
+         "lan-p40-media": f"{p40_media_url}/media" if p40_media_url else "",
++        **({wangp.RUNTIME: f"{p40_media_url}/wangp"} if settings.lan_p40_wangp_enabled and p40_media_url else {}),
+         "lan-pinokio-worker": settings.lan_pinokio_worker_url,
+         "lan-facefusion-worker": settings.lan_facefusion_worker_url,
+         "comfyui": settings.comfyui_url,
+@@ -5242,6 +5245,7 @@
+             "lan-deepseek-worker": settings.lan_deepseek_worker_tls_ca_file,
+             "lan-qwen-worker": settings.lan_qwen_worker_tls_ca_file,
+             "lan-p40-media": settings.lan_p40_media_tls_ca_file,
++            wangp.RUNTIME: settings.lan_p40_media_tls_ca_file,
+             "lan-pinokio-worker": settings.lan_pinokio_worker_tls_ca_file,
+             "lan-facefusion-worker": settings.lan_facefusion_worker_tls_ca_file,
+         },
+@@ -9008,6 +9012,7 @@
+                     "lan-deepseek-worker": settings_for_startup.lan_deepseek_worker_tls_ca_file,
+                     "lan-qwen-worker": settings_for_startup.lan_qwen_worker_tls_ca_file,
+                     "lan-p40-media": settings_for_startup.lan_p40_media_tls_ca_file,
++                    wangp.RUNTIME: settings_for_startup.lan_p40_media_tls_ca_file,
+                     "lan-pinokio-worker": settings_for_startup.lan_pinokio_worker_tls_ca_file,
+                     "lan-facefusion-worker": settings_for_startup.lan_facefusion_worker_tls_ca_file,
+                 },
+@@ -17869,6 +17874,8 @@
+             return openai_image_job_response(existing)
+     require_not_in_maintenance("videos/generations")
+     resolution = resolve_catalog_alias_for_auth(model, "video", auth, runtime_policy, operation="text-to-video")
++    if model in wangp.MODES or resolution.runtime == wangp.RUNTIME:
++        raise HTTPException(status_code=422, detail="Use /v1/media/jobs for WanGP text-to-video")
+     job_payload, _ = await attach_default_comfyui_workflow_if_needed(auth, job_payload, resolution)
+     job = await create_job_record(
+         auth.subject_id,
+@@ -17899,6 +17906,10 @@
+     runtime_policy = payload.get("runtime_policy") if isinstance(payload.get("runtime_policy"), str) else "any"
+     priority = media_job_string_extension(payload, "priority", "video")
+     resolution = resolve_catalog_alias_for_auth(model, "video", auth, runtime_policy, operation="image-to-video")
++    if model in wangp.MODES or resolution.runtime == wangp.RUNTIME:
++        # This route only enforces inference:write, not the private workflow
++        # and owner checks required before a GPU lease can be taken.
++        raise HTTPException(status_code=422, detail="Use /v1/media/uploads and /v1/media/jobs for WanGP I2V")
+     # This convenience endpoint stages a directly uploaded image.  Convert it
+     # into the same internal representation used by the managed upload-ID API.
+     staged_source = payload.get("image")
+@@ -17965,6 +17976,57 @@
+     return {"input": reference, "reference": reference}
+ 
+ 
++def prepare_wangp_request(auth: AuthContext, payload: MediaJobCreate) -> MediaJobCreate:
++    if (payload.model not in wangp.MODES or payload.modality != "video"
++            or payload.operation != wangp.MODES[payload.model][1]):
++        raise HTTPException(status_code=422, detail="WanGP operation must match its model")
++    data = payload.input
++    if "workflow_id" in data or "workflow_version" in data or "parameters" in data:
++        if (set(data) != {"workflow_id", "workflow_version", "parameters"} or data["workflow_id"] != payload.model
++                or data["workflow_version"] != wangp.VERSION or not isinstance(data["parameters"], dict)):
++            raise HTTPException(status_code=422, detail="Expected only approved WanGP workflow parameters")
++        data = data["parameters"]
++    params = dict(data)
++    if "width" in params and "height" in params and "resolution" not in params:
++        width, height = params.pop("width"), params.pop("height")
++        if type(width) is not int or type(height) is not int:
++            raise HTTPException(status_code=422, detail="Expected integer width and height")
++        params["resolution"] = f"{width}x{height}"
++    try:
++        wangp.validate(params, payload.model)
++    except ValueError as exc:
++        raise HTTPException(status_code=422, detail=str(exc)) from exc
++    if payload.model == wangp.ALIAS:
++        ref = private_upload_reference(auth, params["source_image"], "source_image", {"image/png"})
++        if ref["bytes"] > 8 * 1024**2:
++            raise HTTPException(status_code=413, detail="WanGP PNG limit is 8 MiB")
++        params["source_image"] = ref
++    return payload.model_copy(update={"input": {"workflow_id": payload.model,
++                                                "workflow_version": wangp.VERSION, "parameters": params}})
++
++
++@app.get("/v1/media/wangp/{asset:path}", include_in_schema=False)
++async def wangp_studio(asset: str, authorization: str | None = Header(default=None)) -> Response:
++    auth = await authenticate(authorization)
++    if not settings.lan_p40_wangp_enabled:
++        raise HTTPException(status_code=404, detail="WanGP is not enabled")
++    require_scope(auth, "jobs:read")
++    require_scope(auth, "jobs:write")
++    if auth.role.value not in {"admin", "operator", "creator", "service"}:
++        raise HTTPException(status_code=403, detail="Private media role required")
++    path = wangp.ui_file(asset)
++    if not path:
++        raise HTTPException(status_code=404, detail="Unavailable WanGP asset")
++    return FileResponse(path, headers={
++        "Cache-Control": "private, no-store",
++        "X-Content-Type-Options": "nosniff",
++        "Referrer-Policy": "no-referrer",
++        "Content-Security-Policy": "default-src 'self'; script-src 'self'; connect-src 'self'; "
++                                   "img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
++                                   "font-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
++    })
++
++
+ @app.post("/v1/media/jobs", status_code=202)
+ async def media_job_create(
+     payload: MediaJobCreate,
+@@ -17979,6 +18041,10 @@
+     if normalized_idempotency_key and not benchmark_campaign:
+         existing = await database.get_job_by_idempotency_key(auth.subject_id, normalized_idempotency_key)
+         if existing is not None:
++            if payload.model in wangp.MODES:
++                # The durable identity contains the owner-verified reference, not
++                # the browser's upload ID. Resolve before checking a replay too.
++                payload = prepare_wangp_request(auth, payload)
+             ensure_idempotent_job_matches(existing, payload)
+             return public_job(existing)
+     require_not_in_maintenance("media/jobs")
+@@ -17990,11 +18056,21 @@
+     await validate_studio_panel_seated_references(auth, payload)
+     await validate_scene_conditioned_panel_reference(auth, payload)
+     payload = resolve_managed_video_image_source(auth, payload)
++    if payload.model in wangp.MODES:
++        if not settings.lan_p40_wangp_enabled:
++            raise HTTPException(status_code=404, detail="WanGP is not enabled")
++        if benchmark_campaign:
++            raise HTTPException(status_code=422, detail="Private WanGP uploads require the original job owner")
++        payload = prepare_wangp_request(auth, payload)
+     workflow = await enforce_workflow_backed_media_job(auth, payload)
+     resolution = resolve_catalog_alias_for_auth(payload.model, payload.modality, auth, payload.runtime_policy, operation=payload.operation)
+     if workflow is None:
+         payload, workflow = await attach_default_comfyui_workflow_if_needed(auth, payload, resolution)
+     enforce_workflow_backend_policy(workflow, resolution)
++    if wangp.RUNTIME == resolution.runtime or payload.model in wangp.MODES:
++        if (resolution.runtime != wangp.RUNTIME or payload.model not in wangp.MODES or not workflow
++                or workflow.get("backend_policy") != "non-comfy-only"):
++            raise HTTPException(status_code=422, detail="Use an approved WanGP workflow")
+     if resolution.runtime == "lan-p40-media" and payload.modality == "video" and not is_talking_head_lipsync_request(payload):
+         if not workflow or workflow.get("backend_policy") != "comfyui-only" or set(payload.input) - {"workflow_id", "workflow_version", "parameters"}:
+             raise HTTPException(status_code=422, detail="Only approved P40 video workflow parameters are accepted")
+@@ -18055,6 +18131,22 @@
+     return public_job(job)
+ 
+ 
++@app.get("/v1/media/jobs/{job_id}/preview")
++async def media_wangp_preview(job_id: str, authorization: str | None = Header(default=None)) -> Response:
++    auth = await authenticate(authorization)
++    require_scope(auth, "jobs:read")
++    job = await database.get_job(job_id)
++    if not job or job.get("runtime") != wangp.RUNTIME:
++        raise HTTPException(status_code=404, detail="No WanGP preview")
++    require_job_owner_or_admin(auth, job)
++    try:
++        content = await wangp.preview(runtime_control_runner(15), job)
++    except httpx.HTTPError:
++        content = None
++    return Response(content, status_code=200 if content else 204, media_type="image/jpeg",
++                    headers={"Cache-Control": "private, no-store"})
++
++
+ @app.delete("/v1/media/jobs/{job_id}")
+ async def media_job_cancel(job_id: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+     auth = await authenticate(authorization)
+diff --git a/services/control-plane/app/executor.py b/services/control-plane/app/executor.py
+--- a/services/control-plane/app/executor.py
++++ b/services/control-plane/app/executor.py
+@@ -26,7 +26,7 @@
+ 
+ from . import database
+ from . import comfyui_native
+-from . import gpu_devices, media_artifacts
++from . import gpu_devices, media_artifacts, wangp
+ from . import model_lifecycle
+ from . import secret_store
+ from . import voice_profiles as voice_profile_policy
+@@ -597,6 +597,9 @@
+         self.recovery_timeout_seconds = max(1, recovery_timeout_seconds)
+         self.default_idle_timeout_seconds = max(0, int(default_idle_timeout_seconds))
+         self.runtime_urls = {key: value.rstrip("/") for key, value in (runtime_urls or {}).items() if value}
++        self._wangp_recheck_at = 0.0
++        if wangp.RUNTIME in self.runtime_names and wangp.RUNTIME not in self.runtime_urls:
++            self.runtime_names.remove(wangp.RUNTIME)
+         self.runtime_tls_ca_files = {key: value for key, value in (runtime_tls_ca_files or {}).items() if value}
+         self.comfyui_poll_seconds = max(1, comfyui_poll_seconds)
+         self.comfyui_completion_timeout_seconds = max(30, comfyui_completion_timeout_seconds)
+@@ -1140,7 +1143,7 @@
+ 
+     async def record_runtime_idle_for_job(self, job: dict[str, Any], details: dict[str, Any] | None = None) -> dict[str, Any] | None:
+         runtime = gpu_runtime_for_job(job)
+-        ephemeral = runtime == "lipsync"
++        ephemeral = runtime in {"lipsync", wangp.RUNTIME}
+         return await self.upsert_runtime_state(
+             {
+                 "runtime": runtime,
+@@ -3730,11 +3733,16 @@
+             claimed_progress=20,
+             claimable_states=[JobState.QUEUED.value, JobState.WAITING_FOR_GPU.value],
+             respect_runtime_reservations=True,
++            defer_wangp=self._wangp_recheck_at > monotonic(),
+         )
+         if job is None:
+             return await self.unload_expired_idle_runtime()
+         if await self.interactive_waiter_pending():
+             return False
++        if job.get("runtime") == wangp.RUNTIME and await wangp.cooling(self):
++            self._wangp_recheck_at = monotonic() + 15
++            await database.mark_wangp_cooling(job["id"])
++            return False
+         return await self.run_leased_job(job)
+ 
+     async def run_leased_job(self, job: dict[str, Any]) -> bool:
+@@ -3743,6 +3751,8 @@
+         if not lease.get("acquired"):
+             return False
+         epoch = int(lease["epoch"])
++        if job.get("runtime") == wangp.RUNTIME:
++            job["_wangp_epoch"] = epoch
+         remote_video = (self.media_runtime_is_remote(job) and job.get("modality") == "video"
+                         and not self.is_talking_head_lipsync_job(job))
+         category = "video_lease_lost" if remote_video else "gpu_lease_lost"
+@@ -3796,7 +3806,10 @@
+         run_started: float | None = None
+         runtime_prepared = False
+         try:
+-            for state, stage, progress in GPU_STATE_STEPS:
++            for index, (state, stage, progress) in enumerate(GPU_STATE_STEPS):
++                if job["runtime"] == wangp.RUNTIME:
++                    # Preserve the renderer's own denoising progress (20–84%).
++                    progress = 12 + index
+                 if await self.cancel_if_requested(job["id"]):
+                     return True
+                 update_payload: dict[str, Any] = {"state": state.value, "stage": stage, "progress": progress}
+@@ -3822,6 +3835,12 @@
+                 if run_started is not None:
+                     await database.update_job(job["id"], run_time_ms=elapsed_milliseconds(run_started))
+                 return True
++            if job["runtime"] == wangp.RUNTIME:
++                await wangp.run(self, job)
++                await self.record_peak_resources(job)
++                if run_started is not None:
++                    await database.update_job(job["id"], run_time_ms=elapsed_milliseconds(run_started))
++                return True
+             if job["runtime"] in {"comfyui", "lan-p40-media"}:
+                 if self.is_talking_head_lipsync_job(job):
+                     await self.run_talking_head_lipsync_job(job)
+@@ -3941,6 +3960,11 @@
+                 failure_update["run_time_ms"] = elapsed_milliseconds(run_started)
+             await database.update_job(job["id"], **failure_update)
+             await self.record_peak_resources(job)
++        except wangp.RecoveryRequired as exc:
++            await database.update_job(
++                job["id"], state=JobState.RECOVERY_REQUIRED.value,
++                stage="wangp_recovery_required", failure_category="wangp_recovery_required",
++                failure_message=str(exc)[:500])
+         except LipsyncRuntimeFailure as exc:
+             failure_update: dict[str, Any] = {
+                 "state": JobState.FAILED.value,
+diff --git a/services/control-plane/app/settings.py b/services/control-plane/app/settings.py
+--- a/services/control-plane/app/settings.py
++++ b/services/control-plane/app/settings.py
+@@ -95,6 +95,7 @@
+     lan_qwen_worker_allowed_cidrs: tuple[str, ...]
+     lan_qwen_worker_tls_ca_file: str
+     lan_p40_media_url: str
++    lan_p40_wangp_enabled: bool
+     lan_p40_media_hostname: str
+     lan_p40_media_allowed_cidrs: tuple[str, ...]
+     lan_p40_media_tls_ca_file: str
+@@ -276,6 +277,7 @@
+         lan_qwen_worker_allowed_cidrs=_words("B1_LAN_QWEN_WORKER_ALLOWED_CIDRS", ""),
+         lan_qwen_worker_tls_ca_file=os.getenv("B1_LAN_QWEN_WORKER_TLS_CA_FILE", ""),
+         lan_p40_media_url=os.getenv("B1_LAN_P40_MEDIA_URL", ""),
++        lan_p40_wangp_enabled=_bool("B1_LAN_P40_WANGP_ENABLED", False),
+         lan_p40_media_hostname=os.getenv("B1_LAN_P40_MEDIA_HOSTNAME", ""),
+         lan_p40_media_allowed_cidrs=_words("B1_LAN_P40_MEDIA_ALLOWED_CIDRS", ""),
+         lan_p40_media_tls_ca_file=os.getenv("B1_LAN_P40_MEDIA_TLS_CA_FILE", ""),
+diff --git a/services/control-plane/app/wangp.py b/services/control-plane/app/wangp.py
+new file mode 100644
+--- /dev/null
++++ b/services/control-plane/app/wangp.py
+@@ -0,0 +1,199 @@
++"""Private P40 WanGP jobs. No raw graphs, model path or arbitrary CLI parameter."""
++from __future__ import annotations
++
++import asyncio
++import base64
++from datetime import datetime, timezone
++import hashlib
++from time import monotonic
++from pathlib import Path
++import re
++
++import httpx
++
++from . import database, gpu_devices, media_artifacts
++
++RUNTIME = "lan-p40-wangp"
++ALIAS = "wangp-wan22-i2v-quality"
++TEXT = "wangp-wan22-t2v-quality"
++MODES = {ALIAS: ("i2v", "image-to-video"), TEXT: ("t2v", "text-to-video")}
++VERSION = "1.0.0"
++CLIPS = {("384x256", 17), ("640x352", 33)}
++WEB = Path("/opt/b1/wangp-web")
++
++
++class RecoveryRequired(RuntimeError):
++    """Unverified lease or teardown. Do not retry the job automatically."""
++
++
++def ui_file(name):
++    name = name or "index.html"
++    if name not in {"index.html", "config.js", "studio.js", "theme.css", "LICENSE.txt"} and not re.fullmatch(
++            r"assets/(?:svelte/)?[A-Za-z0-9._-]+\.(?:js|css|woff2?|ttf|svg|png|wasm)", name):
++        return None
++    try:
++        path = (WEB / name).resolve(strict=True)
++        if path.is_file() and path.is_relative_to(WEB):
++            return path
++    except (OSError, RuntimeError):
++        pass
++    return None
++
++
++def validate(params, alias=ALIAS):
++    fields = {"prompt", "resolution", "frames", "seed"}
++    if alias == ALIAS:
++        fields.add("source_image")
++    if alias not in MODES or not isinstance(params, dict) or set(params) != fields:
++        raise ValueError("WanGP expects only " + ", ".join(sorted(fields)))
++    prompt = params["prompt"]
++    if not (isinstance(prompt, str) and 1 <= len(prompt) <= 1500 and prompt.strip() and prompt.isprintable()
++            and prompt.strip()[0].isalnum() and not set("{}[]<>|\\/@#$!;") & set(prompt)):
++        raise ValueError("WanGP requires a single plain-text description (no templates, links or directives)")
++    if (type(params["seed"]) is not int or not 0 <= params["seed"] < 2**31 or type(params["frames"]) is not int
++            or not isinstance(params["resolution"], str) or (params["resolution"], params["frames"]) not in CLIPS):
++        raise ValueError("Use a qualified WanGP resolution and frame count with a nonnegative 31-bit seed")
++
++
++async def cooling(runner):
++    """Return to the normal queue without touching GPU ownership or models."""
++    snapshot = await runner.runtime_metrics(RUNTIME)
++    devices = ((snapshot or {}).get("gpu") or {}).get("devices") or []
++    if len(devices) != 1 or not isinstance(devices[0], dict):
++        return False  # load and start gates still reject missing/invalid telemetry
++    gpu = devices[0]
++    return (gpu.get("name") == "Tesla P40" and gpu.get("power_limit_w") == 125
++            and type(gpu.get("temperature_c")) is int and 45 < gpu["temperature_c"] < 88)
++
++
++async def fence(owner, epoch):
++    try:
++        pg = await asyncio.wait_for(database.get_scheduler_owner(gpu_devices.P40), timeout=5)
++        rd = (pg or {}).get("redis_lease")
++    except Exception as exc:
++        raise RecoveryRequired("WanGP: lost contact with the P40 scheduler") from exc
++    if not (pg and rd and gpu_devices.group_of(owner) == gpu_devices.P40 and pg["id"] == "p40-gpu"
++            and pg["owner"] == rd.get("owner") == owner and pg["epoch"] == rd.get("epoch") == epoch
++            and rd.get("reachable") and (pg["lease_expires_at"] - datetime.now(timezone.utc)).total_seconds() > 55):
++        raise RecoveryRequired("WanGP: no verifiable P40 lease")
++
++
++def endpoint(runner):
++    base = runner.runtime_urls.get(RUNTIME, "")
++    if not base.startswith("https://") or not base.endswith("/wangp") or not runner.runtime_control_token:
++        raise RuntimeError("WanGP runtime not configured")
++    return httpx.AsyncClient(base_url=base + "/b1/jobs/", timeout=20,
++                             headers={"Authorization": "Bearer " + runner.runtime_control_token},
++                             **runner.runtime_httpx_kwargs(RUNTIME))
++
++
++def settings(runner, job):
++    payload = runner.request_input(job)
++    alias = job["model_alias"]
++    if (alias not in MODES or job["runtime"] != RUNTIME or job["operation"] != MODES[alias][1]
++            or payload.get("workflow_id") != alias or payload.get("workflow_version") != VERSION):
++        raise ValueError("WanGP requires a matching published video job")
++    params = payload["parameters"]
++    validate(params, alias)
++    if alias == TEXT:
++        return {"mode": "t2v", **params}
++    image = params["source_image"]
++    trusted = media_artifacts.staged_input_reference_for_upload_id(
++        runner.artifact_root, owner_id=job["owner_id"], upload_id=image["id"])
++    if trusted["sha256"] != image["sha256"] or trusted["bytes"] > 8 * 1024**2:
++        raise ValueError("WanGP input changed or too large")
++    data, mime, _ = media_artifacts.read_staged_input_bytes(runner.artifact_root, trusted)
++    if mime != "image/png":
++        raise ValueError("WanGP requires PNG")
++    return {"mode": "i2v", **{k: v for k, v in params.items() if k != "source_image"},
++            "image": base64.b64encode(data).decode("ascii")}
++
++
++async def preview(runner, job):
++    ident = job.get("native_prompt_id") or ""
++    if job.get("runtime") != RUNTIME or job.get("state") != "running" or not ident.startswith("wangp-"):
++        return None
++    async with endpoint(runner) as client:
++        reply = await client.post("preview", json={"job_id": job["id"], "epoch": int(ident[6:])})
++        if reply.status_code == 200 and reply.headers.get("content-type") == "image/jpeg":
++            return reply.content
++    return None
++
++
++async def run(runner, job):
++    job_id = job["id"]
++    epoch = job["_wangp_epoch"]
++    params = settings(runner, job)
++    fence_key = {"job_id": job_id, "epoch": epoch}
++    previous, progress = None, 16
++    cancelled = False
++    accepted = False
++    async with endpoint(runner) as client:
++        await fence(runner.lease_owner, epoch)
++        try:
++            response = await client.post("start", json={**fence_key, "settings": params})
++            if response.status_code != 202:
++                reason = "worker refused job"
++                if response.status_code in {422, 503}:
++                    reason = response.json().get("reason") or reason
++                raise RuntimeError(f"WanGP {response.status_code}: {reason}")
++            accepted = True
++            await database.update_job(job_id, stage="wangp_starting", native_prompt_id=f"wangp-{epoch}")
++            deadline = monotonic() + 1800
++            while monotonic() < deadline:
++                await fence(runner.lease_owner, epoch)
++                record = await database.get_job(job_id)
++                if record and record["state"] in {"cancelling", "cancelled"}:
++                    cancelled = True
++                    break
++                if not record or record["state"] != "running":
++                    raise RuntimeError("WanGP: job is no longer running")
++                status = (await client.post("heartbeat", json=fence_key)).raise_for_status().json()
++                values = status.get("metrics") or {}
++                if "peak_vram_mib" in values and "peak_host_bytes" in values:
++                    await runner.record_peak_resources_from_metrics(job, {
++                        "gpu": {"available": True, "devices": [{"memory_used_mib": values["peak_vram_mib"]}]},
++                        "memory": {"available": True, "used_bytes": values["peak_host_bytes"]},
++                    })
++                if status["status"] == "completed":
++                    clip = (await client.post("fetch", json=fence_key)).raise_for_status().content
++                    if (hashlib.sha256(clip).hexdigest() != status["sha256"]
++                            or media_artifacts.sniff_media_mime_type(clip) != "video/mp4"):
++                        raise RuntimeError("WanGP: invalid artifact")
++                    break
++                if status["status"] != "running":
++                    raise RuntimeError("WanGP: " + (status.get("reason") or "interrupted"))
++                phase = status.get("phase", "loading")
++                if phase == "inference" and status.get("steps") == 4:
++                    phase += "_" + str(status["step"]) + "_of_4"
++                progress = max(progress, min(97, int(status.get("progress", 0))))
++                if previous != (phase, progress):
++                    await database.update_job(job_id, stage="wangp_" + phase, progress=progress)
++                    previous = phase, progress
++                await asyncio.sleep(2)
++            else:
++                raise RuntimeError("WanGP: render deadline expired")
++
++        finally:
++            # Close by job AND acquisition, never a global interrupt. On loss of
++            # transport keep the fence through the worker's orphan timeout.
++            try:
++                reply = await client.post("close", json=fence_key)
++                if accepted or reply.status_code != 404:
++                    reply.raise_for_status()
++                    if "released_mib" not in reply.json()["metrics"]:
++                        raise RuntimeError("WanGP: release not verified")
++            except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
++                await asyncio.sleep(65)
++                raise RecoveryRequired("WanGP: remote stop could not be verified") from None
++    if cancelled or await runner.cancel_if_requested(job_id):
++        if cancelled:
++            await runner.cancel_if_requested(job_id)
++        return
++    await fence(runner.lease_owner, epoch)
++    await database.update_job(job_id, stage="wangp_saving", progress=98)
++    artifact = media_artifacts.write_artifact_bytes(
++        runner.artifact_root, namespace="wangp", job_id=job_id, index=0, content=clip,
++        mime_type="video/mp4", source="wangp", metadata={"wangp": status["metrics"]})
++    if not await runner.cancel_if_requested(job_id):
++        await database.update_job(job_id, state="completed", stage="completed", progress=100, artifacts=[artifact])
+diff --git a/tests/unit/test_wangp.py b/tests/unit/test_wangp.py
+new file mode 100644
+--- /dev/null
++++ b/tests/unit/test_wangp.py
+@@ -0,0 +1,277 @@
++from __future__ import annotations
++
++import asyncio
++import base64
++from datetime import datetime, timezone, timedelta
++from pathlib import Path
++import sys
++import tempfile
++from types import SimpleNamespace
++import unittest
++from unittest.mock import AsyncMock, patch
++
++import httpx
++
++ROOT = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT / "services" / "control-plane"))
++
++from app import adapters, catalog, database, executor, gpu_devices, main, media_artifacts, wangp, workflows
++from app.auth import AuthContext, Role
++from deploy.wangp import wangp_profile as profile
++
++
++def run_test(coro):
++    return asyncio.run(coro)
++
++
++class WanGPTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++        self.alias = profile.ALIAS
++        self.runtime = profile.RUNTIME
++        self.params = dict(profile.workflow()["presets"][0]["values"])
++        self.job = "job_" + "a" * 32
++        self.png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
++        self.owner = gpu_devices.LeaseOwner.for_runtime("test", wangp.RUNTIME)
++
++    def test_device_and_manifest(self):
++        self.assertEqual(gpu_devices.group_of(self.owner), gpu_devices.P40)
++        self.assertNotIn(profile.RUNTIME, gpu_devices.peers("strata"))
++        self.assertIn(profile.RUNTIME, gpu_devices.peers("lan-qwen-worker"))
++        model = catalog.parse_manifest_payload(profile.manifest())
++        self.assertEqual(model.preferred_runtime, self.runtime)
++        self.assertEqual(len(model.files), 6)
++        wf = workflows.parse_workflow(profile.workflow())
++        self.assertEqual(wf.backend_policy, "non-comfy-only")
++        self.assertEqual(wf.workflow_json, {})
++        self.assertTrue(workflows.workflow_requires_gpu_lease(wf.to_dict(), [self.runtime], self.runtime))
++        self.assertEqual(wangp.CLIPS, {(p[2], p[3]) for p in profile.PRESETS})
++
++    def test_published_workflow_uses_only_private_wangp_adapter(self):
++        opts = dict(localai_url="", comfyui_url="", voicebox_url="", audio_cpu_url="", allow_external=False,
++                    lan_p40_media_url="https://p40.test:9443", lan_p40_media_hostname="p40.test",
++                    lan_p40_media_allowed_cidrs=("192.168.10.0/24",), lan_p40_media_tls_ca_file="/test/cert")
++        with patch.object(adapters, "resolve_hostname_addresses", return_value=["192.168.10.7"]):
++            self.assertNotIn(self.runtime, adapters.build_runtime_registry(**opts, lan_p40_media_api_key="test").adapters)
++            opts["lan_p40_wangp_enabled"] = True
++            self.assertFalse(adapters.build_runtime_registry(**opts).adapters[self.runtime].configured)
++            registry = adapters.build_runtime_registry(**opts, lan_p40_media_api_key="test")
++            runtime = registry.adapters[self.runtime]
++            self.assertTrue(runtime.configured and runtime.private_lan)
++            self.assertNotIn("api_key", runtime.public_dict())
++            self.assertEqual(runtime.request_headers(), {"Authorization":"Bearer test"})
++            policy = dict(alias=self.alias, modality="video", enabled=True, preferred_runtime=self.runtime,
++                          status="installed", idle_timeout_seconds=60, visibility_roles=profile.ROLES, notes="test")
++            models = catalog.load_catalog(ROOT / "model-catalog", main.resource_policy(),
++                                          extra_manifests=[profile.manifest()], alias_policies=[policy])
++            wf = workflows.parse_workflow(profile.workflow())
++            resolved = registry.resolve(models.require_alias(self.alias), wf.operation)
++            self.assertEqual(resolved.runtime, self.runtime)
++            self.assertTrue(resolved.requires_gpu)
++            main.enforce_workflow_backend_policy(wf.to_dict(), resolved)
++            result = workflows.workflow_record(wf, models.model_or_alias_record, set(registry.adapters),
++                                                lambda *_: None)
++            self.assertTrue(result["publishable"])
++            self.assertEqual(result["execution_summary"]["selected_runtime"], self.runtime)
++            models = catalog.load_catalog(ROOT / "model-catalog", main.resource_policy(),
++                                          extra_manifests=[profile.manifest("t2v")],
++                                          alias_policies=[dict(policy, alias=wangp.TEXT)])
++            text = registry.resolve(models.require_alias(wangp.TEXT), profile.workflow("t2v")["operation"])
++            self.assertTrue(text.requires_gpu)
++            self.assertEqual(text.runtime, self.runtime)
++
++    def test_validate_reference_and_recheck_owner(self):
++        params = dict(self.params)
++        ref = media_artifacts.write_staged_input_bytes(self.root, owner_id="creator", field_name="source_image",
++                                                       content=self.png, declared_mime_type="image/png")
++        params["source_image"] = dict(ref, path="inputs/someone/else")
++        submitted = main.MediaJobCreate(model=self.alias, modality="video", operation="image-to-video", input=params)
++        with patch.object(main, "settings", SimpleNamespace(artifact_root=self.root)):
++            resolved = main.prepare_wangp_request(SimpleNamespace(subject_id="creator"), submitted)
++            trusted = media_artifacts.staged_input_reference_for_upload_id(
++                self.root, owner_id="creator", upload_id=ref["id"])
++            self.assertEqual(resolved.input["parameters"]["source_image"], trusted)
++            with self.assertRaises(main.HTTPException):
++                main.prepare_wangp_request(SimpleNamespace(subject_id="different"), submitted)
++        workflows.validate_workflow_job_request(profile.workflow(), resolved.model_dump())
++        runner = executor.GpuJobRunner(self.root, device_group=gpu_devices.P40)
++        job = dict(model_alias=self.alias, runtime=self.runtime, operation="image-to-video",
++                   request_params={"input": resolved.input}, owner_id="creator")
++        self.assertEqual(base64.b64decode(wangp.settings(runner, job)["image"]), self.png)
++        with self.assertRaises((ValueError, FileNotFoundError)):
++            wangp.settings(runner, dict(job, owner_id="unrelated"))
++
++    def test_queued_identity_and_idempotent_replay(self):
++        auth = AuthContext(subject_id="creator", role=Role.CREATOR,
++                           scopes=frozenset({"jobs:read", "jobs:write", "workflows:read"}))
++        uploaded = media_artifacts.write_staged_input_bytes(self.root, owner_id=auth.subject_id,
++            field_name="source_image", content=self.png, declared_mime_type="image/png")
++        res = SimpleNamespace(runtime=self.runtime, resolved_model_version="b1-" + self.alias + "@1.0.0")
++        wf = dict(manifest=profile.workflow(), status="published", dependency_status={"ready": True},
++                  created_at=None, updated_at=None)
++        settings = SimpleNamespace(artifact_root=self.root, upload_max_bytes=8 << 20, service_name="test",
++                                   lan_p40_wangp_enabled=True)
++        rows = {}
++
++        async def insert(row):
++            self.assertFalse(rows)
++            rows[row["id"]] = row
++            return row
++
++        async def update(job_id, **kwargs):
++            rows[job_id].update(kwargs)
++            return rows[job_id]
++
++        async def submit(seed=245):
++            params = {**self.params, "source_image": uploaded["id"], "seed": seed}
++            body = main.MediaJobCreate(model=self.alias, modality="video", operation="image-to-video", input=params)
++            return await main.media_job_create(body, "wangp_test_key", None, None)
++
++        fake = SimpleNamespace(get_job_by_idempotency_key=AsyncMock(side_effect=lambda *_: next(iter(rows.values()), None)),
++                               get_workflow=AsyncMock(return_value=wf), insert_job=insert, update_job=update)
++        with patch.multiple(main, settings=settings, database=fake, authenticate=AsyncMock(return_value=auth),
++                            resolve_catalog_alias_for_auth=lambda *_, **kw: res, require_not_in_maintenance=lambda *_: None,
++                            enforce_queue_admission=AsyncMock(), enforce_artifact_storage_headroom=lambda *_: None):
++            first = run_test(submit())
++            self.assertEqual(first["state"], "queued")
++            self.assertEqual(first["runtime"], self.runtime)
++            self.assertEqual(first["id"], run_test(submit())["id"])
++            with self.assertRaises(main.HTTPException) as raised:
++                run_test(submit(246))
++            self.assertEqual(raised.exception.status_code, 409)
++            runner = executor.GpuJobRunner(self.root, device_group=gpu_devices.P40)
++            self.assertEqual(wangp.settings(runner, rows[first["id"]])["image"], base64.b64encode(self.png).decode())
++
++    def test_inference_only_route_cannot_queue_private_video(self):
++        auth = AuthContext(subject_id="creator", role=Role.CREATOR, scopes=frozenset({"inference:write"}))
++        create = AsyncMock()
++        with patch.multiple(main, authenticate=AsyncMock(return_value=auth), require_not_in_maintenance=lambda *_: None,
++                            media_image_input_from_request=AsyncMock(return_value={"model": self.alias}),
++                            resolve_catalog_alias_for_auth=lambda *_a, **_kw: SimpleNamespace(runtime=self.runtime),
++                            create_job_record=create):
++            with self.assertRaises(main.HTTPException) as raised:
++                run_test(main.image_to_video(None, None, None))
++            self.assertEqual(raised.exception.status_code, 422)
++            with self.assertRaises(main.HTTPException) as raised:
++                run_test(main.video_generations({"model": wangp.TEXT}, None, None))
++        self.assertEqual(raised.exception.status_code, 422)
++        create.assert_not_awaited()
++
++    def test_text_profile_and_typed_payload(self):
++        auth = AuthContext(subject_id="creator", role=Role.CREATOR, scopes=frozenset({"jobs:write"}))
++        wf = profile.workflow("t2v")
++        self.assertEqual(wf["model_alias"], wangp.TEXT)
++        self.assertEqual(wf["operation"], "text-to-video")
++        self.assertNotIn("source_image", wf["input_schema"]["properties"])
++        self.assertEqual(len(catalog.parse_manifest_payload(profile.manifest("t2v")).files), 6)
++        self.assertEqual(workflows.parse_workflow(wf).model_alias, wangp.TEXT)
++        body = main.MediaJobCreate(model=wangp.TEXT, modality="video", operation=wf["operation"], input=self.params)
++        payload = main.prepare_wangp_request(auth, body).input
++        job = dict(model_alias=wangp.TEXT, runtime=self.runtime, operation=wf["operation"])
++        runner = SimpleNamespace(request_input=lambda _: payload)
++        self.assertEqual(wangp.settings(runner, job), dict(self.params, mode="t2v"))
++        with self.assertRaises(ValueError):
++            wangp.settings(runner, dict(job, model_alias=self.alias))
++        for change in ({"operation":"image-to-video"}, {"model":self.alias},
++                       {"input":dict(self.params, source_image="unexpected")},
++                       {"input":dict(payload, workflow_id=self.alias)}):
++            with self.assertRaises(main.HTTPException):
++                main.prepare_wangp_request(auth, body.model_copy(update=change))
++
++    def test_unavailable_adapter_does_not_queue(self):
++        auth = AuthContext(subject_id="creator", role=Role.CREATOR, scopes=frozenset({"jobs:read", "jobs:write"}))
++        body = main.MediaJobCreate(model=self.alias, modality="video", operation="image-to-video",
++                                   input={**self.params, "source_image": "upload"})
++        with patch.multiple(main, authenticate=AsyncMock(return_value=auth),
++                            settings=SimpleNamespace(lan_p40_wangp_enabled=False),
++                            require_not_in_maintenance=lambda *_: None):
++            with self.assertRaises(main.HTTPException) as raised:
++                run_test(main.media_job_create(body, None, None, None))
++        self.assertEqual(raised.exception.status_code, 404)
++
++    def test_strict_settings(self):
++        for item in ({"frames": 81}, {"seed": True}, {"prompt": "Hi\n!loop 25"}, {"prompt": "Hi [model]"},
++                     {"cli": "--download"}, {"prompt": "Test {{name}}"}, {"resolution": "4k"}):
++            with self.subTest(item=item), self.assertRaises(ValueError):
++                wangp.validate({**self.params, "source_image": "upload", **item})
++
++    def test_refusal_cannot_close_a_different_job(self):
++        requests = []
++        job = {"id": self.job, "_wangp_epoch": 28}
++        runner = SimpleNamespace(lease_owner=self.owner)
++
++        def fake(request):
++            requests.append(request.url.path)
++            if request.url.path == "/start":
++                return httpx.Response(409, json={"reason": "busy_or_stale"})
++            return httpx.Response(404, json={"reason": "unknown_job"})
++
++        with patch.object(wangp, "settings", return_value={}), patch.object(wangp, "fence", AsyncMock()), \
++                patch.object(wangp, "endpoint", return_value=httpx.AsyncClient(
++                    base_url="https://invalid/", transport=httpx.MockTransport(fake))):
++            with self.assertRaisesRegex(RuntimeError, "409"):
++                run_test(wangp.run(runner, job))
++        self.assertEqual(requests, ["/start", "/close"])
++
++    def test_hot_start_waits_before_lease(self):
++        runner = executor.GpuJobRunner(self.root, device_group=gpu_devices.P40,
++                                       runtime_urls={self.runtime: "https://p40.test/wangp"})
++        device = dict(name="Tesla P40", temperature_c=79, power_limit_w=125)
++        runner.runtime_metrics = AsyncMock(return_value={"gpu":{"devices":[device]}})
++        runner.run_leased_job = AsyncMock()
++        runner.interactive_waiter_pending = AsyncMock(return_value=False)
++        runner.unload_expired_idle_runtime = AsyncMock(return_value=False)
++        job = dict(id=self.job, runtime=self.runtime)
++        with patch.object(database, "claim_next_job", AsyncMock(side_effect=[job, None])) as claim, \
++                patch.object(database, "mark_wangp_cooling", AsyncMock()) as defer:
++            self.assertFalse(run_test(runner.run_once()))
++            self.assertFalse(run_test(runner.run_once()))
++            runner.run_leased_job.assert_not_awaited()
++            defer.assert_awaited_once_with(self.job)
++            self.assertFalse(claim.await_args_list[0].kwargs["defer_wangp"])
++            self.assertTrue(claim.await_args_list[1].kwargs["defer_wangp"])
++        for value in (45, 88, None):
++            device["temperature_c"] = value
++            self.assertFalse(run_test(wangp.cooling(runner)))
++
++    def test_disabled_p40_cannot_claim_wangp(self):
++        runner = executor.GpuJobRunner(self.root, device_group=gpu_devices.P40,
++                                       runtime_urls={"lan-p40-media": "https://p40.test/media"})
++        self.assertNotIn(wangp.RUNTIME, runner.runtime_names)
++        self.assertIn("lan-p40-media", runner.runtime_names)
++
++    def test_disappearing_worker_requires_recovery_before_releasing_lease(self):
++        job = {"id": self.job, "_wangp_epoch": 29}
++        runner = SimpleNamespace(lease_owner=self.owner)
++        requests = []
++
++        def fake(request):
++            requests.append(request.url.path)
++            if request.url.path == "/start":
++                return httpx.Response(202)
++            return httpx.Response(404)
++
++        delay = AsyncMock()
++        with patch.object(wangp, "settings", return_value={}), patch.object(wangp, "fence", AsyncMock()), \
++                patch.object(asyncio, "sleep", delay), patch.object(database, "update_job", AsyncMock()), \
++                patch.object(database, "get_job", AsyncMock(return_value={"state": "running"})), \
++                patch.object(wangp, "endpoint", return_value=httpx.AsyncClient(
++                    base_url="https://invalid/", transport=httpx.MockTransport(fake))):
++            with self.assertRaises(wangp.RecoveryRequired):
++                run_test(wangp.run(runner, job))
++        delay.assert_awaited_once_with(65)
++        self.assertEqual(requests, ["/start", "/heartbeat", "/close"])
++
++    def test_stale_epoch_or_different_owner_fails(self):
++        row = dict(id="p40-gpu", owner="test", epoch=54, lease_expires_at=datetime.now(timezone.utc)+timedelta(seconds=150))
++        row["redis_lease"] = {"reachable": True, **row}
++        with patch.object(database, "get_scheduler_owner", AsyncMock(return_value=row)):
++            run_test(wangp.fence(self.owner, 54))
++            for owner, epoch in ((self.owner, 53), ("test", 54), (gpu_devices.LeaseOwner("other", gpu_devices.P40), 54)):
++                with self.assertRaises(RuntimeError):
++                    run_test(wangp.fence(owner, epoch))
++            for change in ({"epoch": 53}, {"reachable": False}, {"owner": "other"}):
++                with patch.dict(row["redis_lease"], change), self.assertRaises(wangp.RecoveryRequired):
++                    run_test(wangp.fence(self.owner, 54))
+diff --git a/web/media-studio/src/main.tsx b/web/media-studio/src/main.tsx
+--- a/web/media-studio/src/main.tsx
++++ b/web/media-studio/src/main.tsx
+@@ -363,13 +363,84 @@
+   }
+ }
+ 
++// WanGP renders last several minutes. Some intermediaries accept an SSE
++// connection but buffer it until completion. Never resubmit or cancel a GPU
++// job because the status transport failed. Use one read path at a time.
++function watchWanGP(job: MediaJob, show: (row: MediaJob, source: string) => void,
++                    report: (state: string) => void) {
++  const events = new AbortController();
++  const snapshots = new AbortController();
++  let stopped = false;
++  let timer: ReturnType<typeof setTimeout>;
++  const stop = () => {
++    stopped = true;
++    clearTimeout(timer);
++    events.abort();
++    snapshots.abort();
++  };
++  const publish = (row: MediaJob, source: string) => {
++    if (stopped || row.id !== job.id) return;
++    show(row, source);
++    if (TERMINAL_STATES.has(row.state)) stop();
++  };
++  const poll = async () => {
++    if (stopped) return;
++    events.abort();
++    let delay = 4000;
++    try {
++      const response = await apiClient.fetch(jobRoute(job, "self") as B1ApiRequestPath, {
++        cache: "no-store", signal: AbortSignal.any([snapshots.signal, AbortSignal.timeout(15000)])
++      });
++      if (stopped) return;
++      if ([401, 403, 404].includes(response.status)) {
++        report("Access unavailable · sign in and reopen the job");
++        stop();
++        return;
++      }
++      if (!response.ok) throw Error("Status unavailable");
++      const row = await response.json() as MediaJob;
++      if (stopped) return;
++      report("auto-refresh");
++      publish(row, "refresh");
++    } catch {
++      if (stopped) return;
++      report("Reconnecting · the job may still be running");
++      delay = 10000;
++    }
++    if (!stopped) timer = setTimeout(poll, delay);
++  };
++  const arm = () => {
++    clearTimeout(timer);
++    timer = setTimeout(poll, 12000);
++  };
++  const disconnected = () => {
++    if (stopped || events.signal.aborted) return;
++    clearTimeout(timer);
++    void poll();
++  };
++  arm();
++  streamJobEvents(job, events.signal, (row) => {
++    if (stopped || events.signal.aborted) return;
++    arm();
++    publish(row, "event");
++  }).then(disconnected, disconnected);
++  return stop;
++}
++
+ function workflowIcon(workflow: PublishedWorkflow) {
+   if (workflow.modality === "video") return <FileVideo size={17} />;
+   if (workflow.modality === "tts" || workflow.modality === "stt") return <FileAudio size={17} />;
+   return <FileImage size={17} />;
+ }
+ 
++const WANGP_ALIAS = "wangp-wan22-i2v-quality";
++const WANGP_TEXT = "wangp-wan22-t2v-quality";
++function isWanGP(alias?: string): boolean {
++  return alias === WANGP_ALIAS || alias === WANGP_TEXT;
++}
++
+ function backendLabel(workflow: PublishedWorkflow): string {
++  if (isWanGP(workflow.model_alias)) return "P40 / WanGP";
+   const summary = workflow.execution_summary;
+   if (summary?.server_side_comfyui_required) return "local ComfyUI";
+   if (summary?.server_side_comfyui_allowed && summary?.non_comfy_allowed) return "local selectable";
+@@ -400,6 +471,9 @@
+ 
+ function jobBacking(job: MediaJob | null, workflow?: PublishedWorkflow | null): { locality: string; backend: string; label: string; className: string } {
+   const runtime = (job?.runtime ?? "").toLowerCase();
++  if (runtime === "lan-p40-wangp" || (!runtime && isWanGP(workflow?.model_alias))) {
++    return { locality: "local", backend: "non-Comfy-backed", label: "P40 / WanGP", className: "local non-comfy" };
++  }
+   if (runtime === "lan-p40-media" && ["text-to-video", "image-to-video"].includes(job?.operation ?? "")) {
+     return { locality: "local", backend: "ComfyUI-backed", label: "P40 / ComfyUI-backed", className: "local comfy" };
+   }
+@@ -463,6 +537,7 @@
+ ): Record<string, JsonValue> {
+   const next = { ...current };
+   safePresetEntries(workflow, preset).forEach(([name, value]) => {
++    if (isWanGP(workflow.model_alias) && (name === "prompt" || name === "seed")) return;
+     next[name] = value;
+   });
+   return next;
+@@ -1010,6 +1085,19 @@
+ 
+   useEffect(() => {
+     if (!currentJob || TERMINAL_STATES.has(currentJob.state)) return;
++    if (isWanGP(currentJob.model_alias)) {
++      setEventStatus("streaming");
++      return watchWanGP(currentJob, (job, label) => {
++        setCurrentJob(job);
++        setArtifacts(job.artifacts ?? []);
++        setMessage(`${job.state} ${job.id}`);
++        setEventTimeline(entries => appendTimelineEntry(entries, jobTimelineEntry(job, label)));
++        if (TERMINAL_STATES.has(job.state)) {
++          setEventStatus("complete");
++          loadJobs();
++        }
++      }, setEventStatus);
++    }
+     const controller = new AbortController();
+     setEventStatus("streaming");
+     streamJobEvents(currentJob, controller.signal, (job) => {
+@@ -1038,7 +1126,7 @@
+         .catch((refreshError: Error) => setMessage(refreshError.message || error.message));
+     });
+     return () => controller.abort();
+-  }, [currentJob?.id]);
++  }, [currentJob?.id, currentJob && isWanGP(currentJob.model_alias) && TERMINAL_STATES.has(currentJob.state)]);
+ 
+   const loadJobs = () => {
+     apiJson<MediaJob[]>("/v1/media/jobs")
+@@ -1070,6 +1158,10 @@
+   };
+ 
+   const uploadWorkflowFile = (name: string, schema: JsonSchemaProperty, file: File) => {
++    if (selectedWorkflow?.model_alias === WANGP_ALIAS && (file.type !== "image/png" || file.size > 8 * 1024 ** 2)) {
++      setMessage("WanGP expects a PNG up to 8 MiB.");
++      return;
++    }
+     const expected = schema.contentMediaType;
+     if (expected && file.type && file.type !== expected) {
+       setMessage(`${labelFor(name)} must be ${expected}`);
+@@ -1193,6 +1285,12 @@
+         {selectedWorkflow && (
+           <>
+             <div className="metadata-strip">
++              {isWanGP(selectedWorkflow.model_alias) && (
++                <a target="_blank" rel="noopener" href={currentJob?.model_alias === selectedWorkflow.model_alias
++                  ? "/v1/media/wangp/?job=" + encodeURIComponent(currentJob.id) : selectedWorkflow.model_alias === WANGP_TEXT ? "/v1/media/wangp/?mode=t2v" : "/v1/media/wangp/"}>
++                  {currentJob?.model_alias === selectedWorkflow.model_alias ? "View this job in WanGP" : "Open WanGP with live preview"}
++                </a>
++              )}
+               <span>{selectedWorkflow.modality}</span>
+               <span>{selectedWorkflow.operation}</span>
+               <span>{selectedWorkflow.output_mime_types.join(", ")}</span>
+@@ -1208,7 +1306,13 @@
+                   required={(selectedWorkflow.input_schema.required ?? []).includes(name)}
+                   value={values[name] ?? defaultValue(schema)}
+                   uploadStatus={uploadStatus[name]}
+-                  onChange={(value) => setValues((current) => ({ ...current, [name]: value }))}
++                  onChange={(value) => setValues((current) => {
++                    if (isWanGP(selectedWorkflow.model_alias) && (name === "frames" || name === "resolution")) {
++                      const preset = selectedWorkflow.presets?.find((p) => p.values?.[name] === value);
++                      if (preset) return applyWorkflowPreset(selectedWorkflow, preset, current);
++                    }
++                    return { ...current, [name]: value };
++                  })}
+                   onUploadFile={(file) => uploadWorkflowFile(name, schema, file)}
+                 />
+               ))}
+diff --git a/services/control-plane/app/database.py b/services/control-plane/app/database.py
+--- a/services/control-plane/app/database.py
++++ b/services/control-plane/app/database.py
+@@ -2855,6 +2855,7 @@
+     claimed_progress: int = 50,
+     claimable_states: list[str] | None = None,
+     respect_runtime_reservations: bool = False,
++    defer_wangp: bool = False,
+ ) -> dict[str, Any] | None:
+     if engine is None:
+         raise RuntimeError("database engine is not configured")
+@@ -2876,6 +2877,9 @@
+             )
+             active_reservations = [dict(row) for row in reservation_result.mappings().all()]
+         filters = [jobs.c.state.in_(states), jobs.c.runtime.in_(runtime_names)]
++        if defer_wangp:
++            # Keep ALL reservation/lock checks above; defer just the hot worker.
++            filters.append(jobs.c.runtime != "lan-p40-wangp")
+         for runtime, group in runtime_groups.items():
+             campaign_id = locked_groups.get(group)
+             if campaign_id and runtime in runtime_names:
+@@ -2910,10 +2914,21 @@
+         if row is None:
+             return None
+         values = {"state": claimed_state, "stage": claimed_stage, "progress": claimed_progress, "updated_at": now}
++        if row.get("runtime") == "lan-p40-wangp" and claimed_state == "waiting_for_gpu":
++            values["progress"] = 11
+         await conn.execute(update(jobs).where(jobs.c.id == row["id"]).values(**values))
+         return {**row, **values}
+ 
+ 
++async def mark_wangp_cooling(job_id: str) -> None:
++    if engine is None:
++        raise RuntimeError("database engine is not configured")
++    async with engine.begin() as conn:
++        await conn.execute(update(jobs).where(
++            jobs.c.id == job_id, jobs.c.runtime == "lan-p40-wangp", jobs.c.state == "waiting_for_gpu",
++        ).values(stage="wangp_cooling", updated_at=datetime.now(tz=UTC)))
++
++
+ async def mark_interrupted_jobs_recovery_required_report(runtime_names: list[str]) -> dict[str, Any]:
+     if engine is None:
+         raise RuntimeError("database engine is not configured")

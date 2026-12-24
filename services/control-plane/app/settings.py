@@ -97,6 +97,7 @@ class Settings:
     lan_qwen_worker_allowed_cidrs: tuple[str, ...]
     lan_qwen_worker_tls_ca_file: str
     lan_p40_media_url: str
+    lan_p40_wangp_enabled: bool
     lan_p40_media_hostname: str
     lan_p40_media_allowed_cidrs: tuple[str, ...]
     lan_p40_media_tls_ca_file: str
@@ -280,6 +281,7 @@ def load_settings() -> Settings:
         lan_qwen_worker_allowed_cidrs=_words("B1_LAN_QWEN_WORKER_ALLOWED_CIDRS", ""),
         lan_qwen_worker_tls_ca_file=os.getenv("B1_LAN_QWEN_WORKER_TLS_CA_FILE", ""),
         lan_p40_media_url=os.getenv("B1_LAN_P40_MEDIA_URL", ""),
+        lan_p40_wangp_enabled=_bool("B1_LAN_P40_WANGP_ENABLED", False),
         lan_p40_media_hostname=os.getenv("B1_LAN_P40_MEDIA_HOSTNAME", ""),
         lan_p40_media_allowed_cidrs=_words("B1_LAN_P40_MEDIA_ALLOWED_CIDRS", ""),
         lan_p40_media_tls_ca_file=os.getenv("B1_LAN_P40_MEDIA_TLS_CA_FILE", ""),

@@ -363,13 +363,84 @@ async function streamJobEvents(
   }
 }
 
+// WanGP renders last several minutes. Some intermediaries accept an SSE
+// connection but buffer it until completion. Never resubmit or cancel a GPU
+// job because the status transport failed. Use one read path at a time.
+function watchWanGP(job: MediaJob, show: (row: MediaJob, source: string) => void,
+                    report: (state: string) => void) {
+  const events = new AbortController();
+  const snapshots = new AbortController();
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    events.abort();
+    snapshots.abort();
+  };
+  const publish = (row: MediaJob, source: string) => {
+    if (stopped || row.id !== job.id) return;
+    show(row, source);
+    if (TERMINAL_STATES.has(row.state)) stop();
+  };
+  const poll = async () => {
+    if (stopped) return;
+    events.abort();
+    let delay = 4000;
+    try {
+      const response = await apiClient.fetch(jobRoute(job, "self") as B1ApiRequestPath, {
+        cache: "no-store", signal: AbortSignal.any([snapshots.signal, AbortSignal.timeout(15000)])
+      });
+      if (stopped) return;
+      if ([401, 403, 404].includes(response.status)) {
+        report("Access unavailable · sign in and reopen the job");
+        stop();
+        return;
+      }
+      if (!response.ok) throw Error("Status unavailable");
+      const row = await response.json() as MediaJob;
+      if (stopped) return;
+      report("auto-refresh");
+      publish(row, "refresh");
+    } catch {
+      if (stopped) return;
+      report("Reconnecting · the job may still be running");
+      delay = 10000;
+    }
+    if (!stopped) timer = setTimeout(poll, delay);
+  };
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(poll, 12000);
+  };
+  const disconnected = () => {
+    if (stopped || events.signal.aborted) return;
+    clearTimeout(timer);
+    void poll();
+  };
+  arm();
+  streamJobEvents(job, events.signal, (row) => {
+    if (stopped || events.signal.aborted) return;
+    arm();
+    publish(row, "event");
+  }).then(disconnected, disconnected);
+  return stop;
+}
+
 function workflowIcon(workflow: PublishedWorkflow) {
   if (workflow.modality === "video") return <FileVideo size={17} />;
   if (workflow.modality === "tts" || workflow.modality === "stt") return <FileAudio size={17} />;
   return <FileImage size={17} />;
 }
 
+const WANGP_ALIAS = "wangp-wan22-i2v-quality";
+const WANGP_TEXT = "wangp-wan22-t2v-quality";
+function isWanGP(alias?: string): boolean {
+  return alias === WANGP_ALIAS || alias === WANGP_TEXT;
+}
+
 function backendLabel(workflow: PublishedWorkflow): string {
+  if (isWanGP(workflow.model_alias)) return "P40 / WanGP";
   const summary = workflow.execution_summary;
   if (summary?.server_side_comfyui_required) return "local ComfyUI";
   if (summary?.server_side_comfyui_allowed && summary?.non_comfy_allowed) return "local selectable";
@@ -400,6 +471,9 @@ function nativeComfyUiSummaryLine(summary?: NativeComfyUiJobSummary | null): str
 
 function jobBacking(job: MediaJob | null, workflow?: PublishedWorkflow | null): { locality: string; backend: string; label: string; className: string } {
   const runtime = (job?.runtime ?? "").toLowerCase();
+  if (runtime === "lan-p40-wangp" || (!runtime && isWanGP(workflow?.model_alias))) {
+    return { locality: "local", backend: "non-Comfy-backed", label: "P40 / WanGP", className: "local non-comfy" };
+  }
   if (runtime === "lan-p40-media" && ["text-to-video", "image-to-video"].includes(job?.operation ?? "")) {
     return { locality: "local", backend: "ComfyUI-backed", label: "P40 / ComfyUI-backed", className: "local comfy" };
   }
@@ -463,6 +537,7 @@ function applyWorkflowPreset(
 ): Record<string, JsonValue> {
   const next = { ...current };
   safePresetEntries(workflow, preset).forEach(([name, value]) => {
+    if (isWanGP(workflow.model_alias) && (name === "prompt" || name === "seed")) return;
     next[name] = value;
   });
   return next;
@@ -1010,6 +1085,19 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
 
   useEffect(() => {
     if (!currentJob || TERMINAL_STATES.has(currentJob.state)) return;
+    if (isWanGP(currentJob.model_alias)) {
+      setEventStatus("streaming");
+      return watchWanGP(currentJob, (job, label) => {
+        setCurrentJob(job);
+        setArtifacts(job.artifacts ?? []);
+        setMessage(`${job.state} ${job.id}`);
+        setEventTimeline(entries => appendTimelineEntry(entries, jobTimelineEntry(job, label)));
+        if (TERMINAL_STATES.has(job.state)) {
+          setEventStatus("complete");
+          loadJobs();
+        }
+      }, setEventStatus);
+    }
     const controller = new AbortController();
     setEventStatus("streaming");
     streamJobEvents(currentJob, controller.signal, (job) => {
@@ -1038,7 +1126,7 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
         .catch((refreshError: Error) => setMessage(refreshError.message || error.message));
     });
     return () => controller.abort();
-  }, [currentJob?.id]);
+  }, [currentJob?.id, currentJob && isWanGP(currentJob.model_alias) && TERMINAL_STATES.has(currentJob.state)]);
 
   const loadJobs = () => {
     apiJson<MediaJob[]>("/v1/media/jobs")
@@ -1070,6 +1158,10 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
   };
 
   const uploadWorkflowFile = (name: string, schema: JsonSchemaProperty, file: File) => {
+    if (selectedWorkflow?.model_alias === WANGP_ALIAS && (file.type !== "image/png" || file.size > 8 * 1024 ** 2)) {
+      setMessage("WanGP expects a PNG up to 8 MiB.");
+      return;
+    }
     const expected = schema.contentMediaType;
     if (expected && file.type && file.type !== expected) {
       setMessage(`${labelFor(name)} must be ${expected}`);
@@ -1193,6 +1285,12 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
         {selectedWorkflow && (
           <>
             <div className="metadata-strip">
+              {isWanGP(selectedWorkflow.model_alias) && (
+                <a target="_blank" rel="noopener" href={currentJob?.model_alias === selectedWorkflow.model_alias
+                  ? "/v1/media/wangp/?job=" + encodeURIComponent(currentJob.id) : selectedWorkflow.model_alias === WANGP_TEXT ? "/v1/media/wangp/?mode=t2v" : "/v1/media/wangp/"}>
+                  {currentJob?.model_alias === selectedWorkflow.model_alias ? "View this job in WanGP" : "Open WanGP with live preview"}
+                </a>
+              )}
               <span>{selectedWorkflow.modality}</span>
               <span>{selectedWorkflow.operation}</span>
               <span>{selectedWorkflow.output_mime_types.join(", ")}</span>
@@ -1208,7 +1306,13 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
                   required={(selectedWorkflow.input_schema.required ?? []).includes(name)}
                   value={values[name] ?? defaultValue(schema)}
                   uploadStatus={uploadStatus[name]}
-                  onChange={(value) => setValues((current) => ({ ...current, [name]: value }))}
+                  onChange={(value) => setValues((current) => {
+                    if (isWanGP(selectedWorkflow.model_alias) && (name === "frames" || name === "resolution")) {
+                      const preset = selectedWorkflow.presets?.find((p) => p.values?.[name] === value);
+                      if (preset) return applyWorkflowPreset(selectedWorkflow, preset, current);
+                    }
+                    return { ...current, [name]: value };
+                  })}
                   onUploadFile={(file) => uploadWorkflowFile(name, schema, file)}
                 />
               ))}

@@ -1,0 +1,5 @@
+# Use an allowlisted staging context only. Preserve the operator's exact base.
+ARG CONTROL_BASE=b1-ai-hub/control-plane:bienenelfe-20261224-32k-1@sha256:d382abc76969995fac9749445c2b200532d1c6211a1eefff2661be9e2d41c880
+FROM ${CONTROL_BASE}
+COPY app/ /app/app/
+COPY wangp-web /opt/b1/wangp-web
