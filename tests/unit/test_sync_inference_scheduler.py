@@ -4,7 +4,8 @@ import asyncio
 import json
 import sys
 import unittest
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from unittest.mock import AsyncMock, patch
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1048,12 +1049,20 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 },
             }
 
+        active = AsyncMock(return_value=True)
         self.patch_attr(
             "database",
-            type("FakeDatabase", (), {"get_scheduler_owner": staticmethod(get_scheduler_owner)})(),
+            type("FakeDatabase", (), {"get_scheduler_owner": staticmethod(get_scheduler_owner),
+                                      "agent_run_is_active": active})(),
         )
         resolved = asyncio.run(main.require_active_agent_run_lease("run-12345", auth, resolution))
         self.assertEqual(resolved, owner)
+        active.assert_awaited_once_with(owner, 7)
+        active.return_value = False
+        with self.assertRaises(main.HTTPException) as expired:
+            asyncio.run(main.require_active_agent_run_lease("run-12345", auth, resolution))
+        self.assertEqual(expired.exception.status_code, 409)
+        active.return_value = True
 
         other_auth = type("Auth", (), {"subject_id": "client-b"})()
         with self.assertRaises(main.HTTPException) as caught:
@@ -1065,7 +1074,6 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         resolution = self.deepseek_quality_resolution()
         auth = type("Auth", (), {"subject_id": "client-a"})()
         owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
-        now = datetime.now(tz=UTC)
         calls: list[Any] = []
 
         async def authenticate(_authorization: str | None) -> Any:
@@ -1076,21 +1084,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
 
         async def acquire_scheduler_owner(acquired_owner: str, ttl: int) -> dict[str, Any]:
             calls.append({"acquire": acquired_owner, "ttl": ttl})
-            return {"acquired": True, "redis_lease": {"renewed": True}}
-
-        async def get_scheduler_owner() -> dict[str, Any]:
-            return {
-                "id": "gpu",
-                "owner": owner,
-                "epoch": 8,
-                "lease_expires_at": now + timedelta(seconds=300),
-                "redis_lease": {
-                    "enabled": True,
-                    "reachable": True,
-                    "owner": owner,
-                    "epoch": 8,
-                },
-            }
+            return {"acquired": True, "epoch": 8, "redis_lease": {"renewed": True}}
 
         async def prepare_sync_gpu_runtime(_resolution: Any, operation: str) -> bool:
             calls.append({"prepare": operation})
@@ -1118,10 +1112,16 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 (),
                 {
                     "acquire_scheduler_owner": staticmethod(acquire_scheduler_owner),
-                    "get_scheduler_owner": staticmethod(get_scheduler_owner),
+                    "get_scheduler_owner": AsyncMock(return_value=None),
+                    "agent_run_guard": staticmethod(lambda _owner: nullcontext()),
+                    "get_agent_run_lease": AsyncMock(return_value=None),
+                    "put_agent_run_lease": AsyncMock(),
                 },
             )(),
         )
+        lifecycle_db = patch.object(main.agent_run_lifecycle, "database", main.database)
+        lifecycle_db.start()
+        self.addCleanup(lifecycle_db.stop)
         self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
         self.patch_attr(
             "await_with_inference_lease_renewal",
@@ -1138,6 +1138,10 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "active")
         self.assertEqual(result["run_id"], "run-12345")
+        self.assertEqual(result["generation"], 8)
+        self.assertEqual(result["lease_protocol"], 2)
+        self.assertEqual([call.args[:4] for call in main.database.put_agent_run_lease.await_args_list],
+                         [(owner, "legacy", "starting", 8), (owner, "legacy", "active", 8)])
         self.assertEqual(result["model"], "deepseek-quality")
         self.assertEqual(result["heartbeat_interval_seconds"], 60)
         self.assertIn({"admission": "client-a"}, calls)
@@ -1148,29 +1152,23 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         resolution = self.deepseek_quality_resolution()
         auth = type("Auth", (), {"subject_id": "client-a"})()
         owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
-        now = datetime.now(tz=UTC)
         calls: list[Any] = []
 
         async def authenticate(_authorization: str | None) -> Any:
             return auth
 
-        async def get_scheduler_owner() -> dict[str, Any]:
-            return {
-                "id": "gpu",
-                "owner": owner,
-                "epoch": 9,
-                "lease_expires_at": now + timedelta(seconds=300),
-                "redis_lease": {
-                    "enabled": True,
-                    "reachable": True,
-                    "owner": owner,
-                    "epoch": 9,
-                },
-            }
-
-        async def release_scheduler_owner(released_owner: str) -> dict[str, Any]:
+        async def release_scheduler_owner(released_owner: str, generation: int) -> dict[str, Any]:
+            self.assertEqual(generation, 9)
             calls.append({"release": released_owner})
             return {"released": True}
+
+        async def drain(_resolution: Any) -> None:
+            calls.append({"drain": _resolution.runtime})
+
+        async def renew(lease_owner, operation, awaitable):
+            self.assertEqual(lease_owner, owner)
+            self.assertEqual(operation, "agent-run-drain")
+            return await awaitable
 
         async def mark_sync_gpu_runtime_idle(_resolution: Any, operation: str) -> None:
             calls.append({"idle": operation})
@@ -1187,11 +1185,21 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 "FakeDatabase",
                 (),
                 {
-                    "get_scheduler_owner": staticmethod(get_scheduler_owner),
+                    "request_agent_run_cancel": AsyncMock(),
+                    "agent_run_guard": staticmethod(lambda _owner: nullcontext()),
+                    "agent_run_admission_guard": staticmethod(lambda _owner: nullcontext()),
+                    "get_agent_run_lease": AsyncMock(return_value={"state": "active", "epoch": 9}),
+                    "put_agent_run_lease": AsyncMock(),
+                    "renew_scheduler_owner": AsyncMock(return_value={"acquired": True}),
                     "release_scheduler_owner": staticmethod(release_scheduler_owner),
                 },
             )(),
         )
+        lifecycle_db = patch.object(main.agent_run_lifecycle, "database", main.database)
+        lifecycle_db.start()
+        self.addCleanup(lifecycle_db.stop)
+        self.patch_attr("drain_agent_runtime", drain)
+        self.patch_attr("await_with_inference_lease_renewal", renew)
         self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
 
         result = asyncio.run(
@@ -1204,7 +1212,11 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         )
 
         self.assertTrue(result["released"])
-        self.assertEqual(calls, [{"idle": "agent-run-release"}, {"release": owner}])
+        self.assertEqual(result["generation"], 9)
+        main.database.request_agent_run_cancel.assert_awaited_once_with(owner, "legacy", None)
+        self.assertEqual([call.args[:4] for call in main.database.put_agent_run_lease.await_args_list],
+                         [(owner, "legacy", "releasing", 9), (owner, "legacy", "finished", 9)])
+        self.assertEqual(calls, [{"drain": resolution.runtime}, {"idle": "agent-run-release"}, {"release": owner}])
 
     def test_json_request_under_agent_run_keeps_the_shared_lease_and_runtime_warm(self) -> None:
         calls: list[Any] = []
@@ -1217,9 +1229,8 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 calls.append("post")
                 return 200, {}, {"choices": [{"message": {"content": "ok"}}]}
 
-        async def prepare_sync_gpu_runtime(*_args: Any, **_kwargs: Any) -> bool:
-            calls.append("prepare")
-            return True
+        async def keepalive(_resolution: Any) -> None:
+            calls.append("keepalive")
 
         async def await_with_inference_lease_renewal(owner: str | None, operation: str, awaitable: Any) -> Any:
             calls.append({"renew": owner, "operation": operation})
@@ -1232,7 +1243,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
             calls.append("release")
 
         self.patch_attr("openai_runtime_adapter", lambda _resolution: FakeAdapter())
-        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr("keepalive_agent_runtime", keepalive)
         self.patch_attr("await_with_inference_lease_renewal", await_with_inference_lease_renewal)
         self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
         self.patch_attr("release_inference_lease", release_inference_lease)
@@ -1249,7 +1260,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(calls.count("prepare"), 1)
+        self.assertEqual(calls.count("keepalive"), 1)
         self.assertEqual(calls.count("post"), 1)
         self.assertNotIn("idle", calls)
         self.assertNotIn("release", calls)
@@ -1296,9 +1307,8 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
             def httpx_client_kwargs(self) -> dict[str, Any]:
                 return {}
 
-        async def prepare_sync_gpu_runtime(*_args: Any, **_kwargs: Any) -> bool:
-            calls.append("prepare")
-            return True
+        async def keepalive(_resolution: Any) -> None:
+            calls.append("keepalive")
 
         async def mark_sync_gpu_runtime_idle(*_args: Any, **_kwargs: Any) -> None:
             calls.append("idle")
@@ -1307,7 +1317,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
             calls.append("release")
 
         self.patch_attr("openai_runtime_adapter", lambda _resolution: FakeAdapter())
-        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr("keepalive_agent_runtime", keepalive)
         self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
         self.patch_attr("release_inference_lease", release_inference_lease)
         self.patch_attr(
@@ -1336,7 +1346,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         output = asyncio.run(exercise())
 
         self.assertIn(b"data: [DONE]\n\n", output)
-        self.assertEqual(calls, ["prepare", "upstream-closed"])
+        self.assertEqual(calls, ["keepalive", "upstream-closed"])
 
     def test_openai_streaming_response_close_cancels_runtime_and_releases_lease(self) -> None:
         calls: list[dict[str, Any]] = []

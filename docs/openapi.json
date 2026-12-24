@@ -79,10 +79,46 @@
       },
       "AgentRunLeaseRequest": {
         "properties": {
+          "acquisition_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9._-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Id"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
           "model": {
             "maxLength": 128,
             "minLength": 1,
             "title": "Model",
+            "type": "string"
+          },
+          "operation": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "acquire",
+              "renew"
+            ],
+            "title": "Operation",
             "type": "string"
           },
           "runtime_policy": {
@@ -661,6 +697,11 @@
       "ChatCompletionRequest": {
         "additionalProperties": true,
         "properties": {
+          "b1_context_check": {
+            "default": false,
+            "title": "B1 Context Check",
+            "type": "boolean"
+          },
           "b1_tool_max_iterations": {
             "default": 4,
             "maximum": 8.0,
@@ -3438,6 +3479,54 @@
           }
         },
         "summary": "Admin Admission Policy Validate"
+      }
+    },
+    "/admin/agent-runs/diagnostics": {
+      "get": {
+        "operationId": "agent_run_diagnostics_admin_agent_runs_diagnostics_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Agent Run Diagnostics Admin Agent Runs Diagnostics Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Agent Run Diagnostics"
       }
     },
     "/admin/api-clients": {
@@ -12711,6 +12800,42 @@
               "default": "any",
               "title": "Runtime Policy",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "acquisition_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 8,
+                  "pattern": "^[A-Za-z0-9._-]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Acquisition Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "generation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Generation"
             }
           },
           {

@@ -21,6 +21,7 @@ DEVICE_GROUP_BY_RUNTIME = {
     "lipsync": "b1-gpu",
     "lan-localai-worker": "p40-gpu",
     "lan-deepseek-worker": "p40-gpu",
+    "lan-qwen-worker": "p40-gpu",
     "lan-p40-media": "p40-gpu",
 }
 

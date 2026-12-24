@@ -88,6 +88,10 @@ class Settings:
     lan_deepseek_worker_hostname: str
     lan_deepseek_worker_allowed_cidrs: tuple[str, ...]
     lan_deepseek_worker_tls_ca_file: str
+    lan_qwen_worker_url: str
+    lan_qwen_worker_hostname: str
+    lan_qwen_worker_allowed_cidrs: tuple[str, ...]
+    lan_qwen_worker_tls_ca_file: str
     lan_p40_media_url: str
     lan_p40_media_hostname: str
     lan_p40_media_allowed_cidrs: tuple[str, ...]
@@ -184,6 +188,7 @@ class Settings:
     host_reserve_ram_gib: float
     llm_default_context: int
     llm_maximum_context: int
+    context_budget_enabled: bool
     llm_default_parallel_requests: int
     comfyui_maximum_parallel_jobs: int
     comfyui_maximum_batch_size: int
@@ -262,6 +267,10 @@ def load_settings() -> Settings:
         lan_deepseek_worker_hostname=os.getenv("B1_LAN_DEEPSEEK_WORKER_HOSTNAME", ""),
         lan_deepseek_worker_allowed_cidrs=_words("B1_LAN_DEEPSEEK_WORKER_ALLOWED_CIDRS", ""),
         lan_deepseek_worker_tls_ca_file=os.getenv("B1_LAN_DEEPSEEK_WORKER_TLS_CA_FILE", ""),
+        lan_qwen_worker_url=os.getenv("B1_LAN_QWEN_WORKER_URL", ""),
+        lan_qwen_worker_hostname=os.getenv("B1_LAN_QWEN_WORKER_HOSTNAME", ""),
+        lan_qwen_worker_allowed_cidrs=_words("B1_LAN_QWEN_WORKER_ALLOWED_CIDRS", ""),
+        lan_qwen_worker_tls_ca_file=os.getenv("B1_LAN_QWEN_WORKER_TLS_CA_FILE", ""),
         lan_p40_media_url=os.getenv("B1_LAN_P40_MEDIA_URL", ""),
         lan_p40_media_hostname=os.getenv("B1_LAN_P40_MEDIA_HOSTNAME", ""),
         lan_p40_media_allowed_cidrs=_words("B1_LAN_P40_MEDIA_ALLOWED_CIDRS", ""),
@@ -358,6 +367,7 @@ def load_settings() -> Settings:
         host_reserve_ram_gib=_float("B1_HOST_RESERVE_RAM_GIB", 6.0),
         llm_default_context=_int("B1_LLM_DEFAULT_CONTEXT", 8192),
         llm_maximum_context=_int("B1_LLM_MAXIMUM_CONTEXT", 16384),
+        context_budget_enabled=_bool("B1_CONTEXT_BUDGET_ENABLED", False),
         llm_default_parallel_requests=_int("B1_LLM_DEFAULT_PARALLEL_REQUESTS", 1),
         comfyui_maximum_parallel_jobs=_int("B1_COMFYUI_MAXIMUM_PARALLEL_JOBS", 1),
         comfyui_maximum_batch_size=_int("B1_COMFYUI_MAXIMUM_BATCH_SIZE", 1),

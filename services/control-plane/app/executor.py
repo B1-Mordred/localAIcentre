@@ -37,8 +37,8 @@ import httpx
 
 
 CPU_RUNTIMES = ["audio-cpu", "panel-cpu"]
-GPU_RUNTIMES = ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker", "comfyui", "voicebox", "lipsync"]
-LAN_MANAGED_GPU_RUNTIMES = {"lan-localai-worker", "lan-deepseek-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker"}
+GPU_RUNTIMES = ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker", "comfyui", "voicebox", "lipsync"]
+LAN_MANAGED_GPU_RUNTIMES = {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker"}
 MODEL_DOWNLOAD_RUNTIMES = ["model-download"]
 CPU_TTS_OPERATIONS = {"speech", "text-to-speech", "tts"}
 CPU_STT_OPERATIONS = {"transcription", "speech-to-text", "stt"}

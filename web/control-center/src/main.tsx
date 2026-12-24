@@ -8288,6 +8288,64 @@ function AuthGate({ children }: { children: (auth: AuthStatus, logout: () => voi
   );
 }
 
+type AgentDiagnostic = {
+  id?: string; at: string; runtime: string; model?: string; operation?: string;
+  outcome: string; wall_ms: number; ttft_ms?: number | null;
+  stages_ms: Record<string, number>; engine?: Record<string, number>; prefix_changed?: boolean | null;
+};
+
+function AgentDiagnostics() {
+  const [data, setData] = useState<{records: AgentDiagnostic[]; requests: AgentDiagnostic[]} | null>(null);
+  const [state, setState] = useState("loading");
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let controller: AbortController | undefined;
+    const refresh = async () => {
+      if (stopped) return;
+      if (document.hidden) { timer = setTimeout(refresh, 5000); return; }
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller?.abort(), 10000);
+      try {
+        const response = await apiFetch('/admin/agent-runs/diagnostics', {signal: controller.signal});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const value = await response.json();
+        if (!stopped) { setData(value); setState("live · refreshes every 5 seconds"); }
+      } catch (error) {
+        if (!stopped) setState(`diagnostics unavailable: ${String(error)}`);
+      } finally {
+        clearTimeout(timeout);
+        if (!stopped) timer = setTimeout(refresh, 5000);
+      }
+    };
+    void refresh();
+    return () => { stopped = true; clearTimeout(timer); controller?.abort(); };
+  }, []);
+  const ms = (value: number | null | undefined) => value == null ? "—" : `${value.toFixed(1)} ms`;
+  return <section className="panel wide">
+    <h2>Agent request diagnostics</h2>
+    <p role="status">{state}</p>
+    <p>Last 256 records per control-plane process; cleared on restart. No prompts, reasoning text or credentials are retained.
+      Missing engine counters are shown as unavailable, not as zero. Prefix changes refer only to system instructions and tools within a managed run.</p>
+    <h3>Inference requests</h3>
+    <div style={{overflowX: "auto"}}><table><thead><tr>
+      <th>Time / model</th><th>Result</th><th>Total</th><th>First token</th><th>Prompt evaluated / cached</th><th>Stages</th>
+    </tr></thead><tbody>{(data?.requests ?? []).slice(-20).reverse().map((row, i) => <tr key={row.id ?? i}>
+      <td>{row.at}<br />{row.model}</td><td>{row.outcome}</td><td>{ms(row.wall_ms)}</td><td>{ms(row.ttft_ms)}</td>
+      <td>{row.engine?.prompt_evaluated_tokens ?? "—"} / {row.engine?.cached_prompt_tokens ?? "—"}</td>
+      <td><details><summary>Timing and counters</summary><pre>{JSON.stringify({stages_ms:row.stages_ms, engine:row.engine,
+        prefix_changed:row.prefix_changed}, null, 2)}</pre></details></td>
+    </tr>)}</tbody></table></div>
+    <h3>Run lease lifecycle</h3>
+    <div style={{overflowX: "auto"}}><table><thead><tr><th>Time / runtime</th><th>Operation</th><th>Result</th><th>Total</th><th>Stages</th></tr></thead>
+      <tbody>{(data?.records ?? []).slice(-20).reverse().map((row, i) => <tr key={`${row.at}-${i}`}>
+        <td>{row.at}<br />{row.runtime}</td><td>{row.operation}</td><td>{row.outcome}</td><td>{ms(row.wall_ms)}</td>
+        <td><details><summary>Timing</summary><pre>{JSON.stringify(row.stages_ms, null, 2)}</pre></details></td>
+      </tr>)}</tbody></table></div>
+    {data && !data.records.length && !data.requests.length && <p>No requests recorded since this process started.</p>}
+  </section>;
+}
+
 function ControlCenterApp({ auth, onLogout }: { auth: AuthStatus; onLogout: () => void }) {
   const [status, setStatus] = useState<AdminStatus | null>(null);
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
@@ -8325,7 +8383,7 @@ function ControlCenterApp({ auth, onLogout }: { auth: AuthStatus; onLogout: () =
         <Tabs.Content value="dashboard"><Dashboard status={status} metrics={metrics} /></Tabs.Content>
         <Tabs.Content value="models"><Models /></Tabs.Content>
         <Tabs.Content value="benchmarks"><Benchmarks auth={auth} /></Tabs.Content>
-        <Tabs.Content value="runtimes"><Runtimes /></Tabs.Content>
+        <Tabs.Content value="runtimes">{auth.role === "admin" && <AgentDiagnostics />}<Runtimes /></Tabs.Content>
         <Tabs.Content value="jobs"><Jobs /></Tabs.Content>
         <Tabs.Content value="workflows"><Workflows /></Tabs.Content>
         <Tabs.Content value="external"><ExternalAccess /></Tabs.Content>

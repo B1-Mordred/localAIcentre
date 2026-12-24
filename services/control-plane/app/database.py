@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -178,6 +180,20 @@ scheduler_owner = Table(
     Column("owner", String(128), nullable=False),
     Column("epoch", Integer, nullable=False, default=0),
     Column("lease_expires_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+# One durable record per acquisition. Finished IDs are tombstones, not reusable
+# heartbeat tickets. A client may retain its process run ID with a fresh nonce.
+agent_run_leases = Table(
+    "b1_agent_run_leases", metadata,
+    Column("owner", String(128), primary_key=True),
+    Column("acquisition_id", String(128), primary_key=True),
+    Column("state", String(32), nullable=False),
+    Column("epoch", Integer, nullable=True),
+    Column("runtime", String(64), nullable=False),
+    Column("model", String(256), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -2840,7 +2856,7 @@ async def claim_next_job(
     async with engine.begin() as conn:
         lock_rows = (await conn.execute(select(benchmark_device_locks.c.device_group, benchmark_device_locks.c.campaign_id).where(and_(benchmark_device_locks.c.status == "active", benchmark_device_locks.c.expires_at > now)))).mappings().all()
         locked_groups = {row["device_group"]: row["campaign_id"] for row in lock_rows}
-        runtime_groups = {"localai": "b1-gpu", "comfyui": "b1-gpu", "voicebox": "b1-gpu", "lipsync": "b1-gpu", "lan-localai-worker": "p40-gpu", "lan-deepseek-worker": "p40-gpu", "lan-p40-media": "p40-gpu", "lan-pinokio-worker": "p40-gpu", "lan-facefusion-worker": "p40-gpu"}
+        runtime_groups = {"localai": "b1-gpu", "comfyui": "b1-gpu", "voicebox": "b1-gpu", "lipsync": "b1-gpu", "lan-localai-worker": "p40-gpu", "lan-deepseek-worker": "p40-gpu", "lan-qwen-worker": "p40-gpu", "lan-p40-media": "p40-gpu", "lan-pinokio-worker": "p40-gpu", "lan-facefusion-worker": "p40-gpu"}
         active_reservations: list[dict[str, Any]] = []
         if respect_runtime_reservations:
             await expire_active_runtime_reservations(conn, now)
@@ -4000,8 +4016,12 @@ async def acquire_postgres_scheduler_owner(owner: str, ttl_seconds: int) -> dict
         row = result.mappings().first()
         if row is None:
             values = {"id": "gpu", "owner": owner, "epoch": 1, "lease_expires_at": expires, "updated_at": now}
-            await conn.execute(insert(scheduler_owner).values(**values))
-            return {**values, "acquired": True}
+            inserted = await conn.execute(pg_insert(scheduler_owner).values(**values)
+                .on_conflict_do_nothing(index_elements=[scheduler_owner.c.id]).returning(scheduler_owner.c.id))
+            if inserted.first() is not None:
+                return {**values, "acquired": True}
+            result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+            row = result.mappings().one()
         current = dict(row)
         expired = current["lease_expires_at"] <= now
         same_owner = current["owner"] == owner
@@ -4046,7 +4066,7 @@ async def get_scheduler_owner() -> dict[str, Any] | None:
     return {**dict(row), "redis_lease": await get_redis_scheduler_owner()}
 
 
-async def release_postgres_scheduler_owner(owner: str) -> dict[str, Any] | None:
+async def release_postgres_scheduler_owner(owner: str, expected_epoch: int | None = None) -> dict[str, Any] | None:
     if engine is None:
         raise RuntimeError("database engine is not configured")
     now = datetime.now(tz=UTC)
@@ -4056,17 +4076,127 @@ async def release_postgres_scheduler_owner(owner: str) -> dict[str, Any] | None:
         if row is None:
             return None
         current = dict(row)
-        if current["owner"] != owner:
+        if current["owner"] != owner or (expected_epoch is not None and current["epoch"] != expected_epoch):
             return {**current, "released": False}
         values = {"lease_expires_at": now, "updated_at": now}
         await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(**values))
         return {**current, **values, "released": True}
 
 
-async def release_scheduler_owner(owner: str) -> dict[str, Any] | None:
+async def release_scheduler_owner(owner: str, expected_epoch: int | None = None) -> dict[str, Any] | None:
+    if expected_epoch is not None:
+        if engine is None:
+            raise RuntimeError("database engine is not configured")
+        async with engine.begin() as conn:
+            result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+            row = result.mappings().first()
+            if row is None or row["owner"] != owner or row["epoch"] != expected_epoch:
+                return {"released": False}
+            redis_result = await release_redis_scheduler_owner(owner, expected_epoch)
+            if not redis_result.get("released"):
+                return {**dict(row), "released": False, "redis_lease": redis_result}
+            now = datetime.now(tz=UTC)
+            await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(
+                lease_expires_at=now, updated_at=now))
+            return {**dict(row), "released": True, "redis_lease": redis_result}
     row = await release_postgres_scheduler_owner(owner)
     if row is None:
         return None
     if row.get("released"):
         return {**row, "redis_lease": await release_redis_scheduler_owner(owner, int(row["epoch"]))}
     return row
+
+
+async def renew_scheduler_owner(owner: str, ttl_seconds: int, expected_epoch: int | None = None) -> dict[str, Any]:
+    """Extend a live dual-store lease, never create/reacquire an expired one.
+
+    Hold the SQL row lock through Redis compare-and-expire. Release/acquire cannot
+    interleave with the two-store renewal. A failed Redis renewal never extends SQL.
+    """
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    async with engine.begin() as conn:
+        result = await conn.execute(select(scheduler_owner).where(scheduler_owner.c.id == "gpu").with_for_update())
+        row = result.mappings().first()
+        now = datetime.now(tz=UTC)
+        if (row is None or row["owner"] != owner or row["lease_expires_at"] <= now
+                or expected_epoch is not None and row["epoch"] != expected_epoch):
+            return {"acquired": False, "renewed": False}
+        if scheduler_redis_client is not None:
+            try:
+                renewed = redis_eval_succeeded(await scheduler_redis_client.eval(
+                    SCHEDULER_REDIS_RENEW_SCRIPT, 1, SCHEDULER_REDIS_LEASE_KEY,
+                    redis_lease_value(owner, int(row["epoch"])), max(1, int(ttl_seconds * 1000)),
+                ))
+            except Exception:
+                renewed = False
+            if not renewed:
+                return {"acquired": False, "renewed": False}
+        expires = now + timedelta(seconds=ttl_seconds)
+        await conn.execute(update(scheduler_owner).where(scheduler_owner.c.id == "gpu").values(
+            lease_expires_at=expires, updated_at=now,
+        ))
+        return {**dict(row), "lease_expires_at": expires, "acquired": True, "renewed": True}
+
+
+@asynccontextmanager
+async def agent_run_guard(owner: str):
+    """Serialize lifecycle operations across replicas; crash releases the lock.
+
+    Durable state writes use separate transactions so failures/cancellation cannot
+    roll back a terminal marker. No transaction here modifies the GPU lease row.
+    """
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    key = int.from_bytes(hashlib.sha256(("agent-run:" + owner).encode()).digest()[:8], "big", signed=True)
+    async with engine.begin() as conn:
+        await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+        yield
+
+
+@asynccontextmanager
+async def agent_run_admission_guard(owner: str, *, shared: bool = False):
+    """Fence admitted responses against release, separately from heartbeats."""
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    key = int.from_bytes(hashlib.sha256(("agent-response:" + owner).encode()).digest()[:8], "big", signed=True)
+    function = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    async with engine.begin() as conn:
+        await conn.execute(text(f"SELECT {function}(:key)"), {"key": key})
+        yield
+
+
+async def agent_run_is_active(owner: str, epoch: int) -> bool:
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    async with engine.connect() as conn:
+        result = await conn.execute(select(agent_run_leases.c.owner).where(
+            agent_run_leases.c.owner == owner, agent_run_leases.c.epoch == epoch,
+            agent_run_leases.c.state == "active",
+        ).limit(1))
+        return result.first() is not None
+
+
+async def get_agent_run_lease(owner: str, acquisition_id: str) -> dict[str, Any] | None:
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    async with engine.connect() as conn:
+        result = await conn.execute(select(agent_run_leases).where(
+            agent_run_leases.c.owner == owner, agent_run_leases.c.acquisition_id == acquisition_id,
+        ))
+        row = result.mappings().first()
+    return dict(row) if row else None
+
+
+async def put_agent_run_lease(owner: str, acquisition_id: str, state: str, epoch: int | None,
+                              runtime: str, model: str) -> None:
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    now = datetime.now(tz=UTC)
+    values = dict(owner=owner, acquisition_id=acquisition_id, state=state, epoch=epoch,
+                  runtime=runtime, model=model, created_at=now, updated_at=now)
+    stmt = pg_insert(agent_run_leases).values(**values)
+    stmt = stmt.on_conflict_do_update(index_elements=[agent_run_leases.c.owner, agent_run_leases.c.acquisition_id],
+        set_={k: v for k, v in values.items() if k not in {"owner", "acquisition_id", "created_at"}})
+    async with engine.begin() as conn:
+        await conn.execute(stmt)

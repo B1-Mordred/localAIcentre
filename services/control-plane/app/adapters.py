@@ -493,6 +493,11 @@ def build_runtime_registry(
     lan_deepseek_worker_allowed_cidrs: tuple[str, ...] = (),
     lan_deepseek_worker_tls_ca_file: str = "",
     lan_deepseek_worker_api_key: str = "",
+    lan_qwen_worker_url: str = "",
+    lan_qwen_worker_hostname: str = "",
+    lan_qwen_worker_allowed_cidrs: tuple[str, ...] = (),
+    lan_qwen_worker_tls_ca_file: str = "",
+    lan_qwen_worker_api_key: str = "",
     lan_p40_media_url: str = "",
     lan_p40_media_hostname: str = "",
     lan_p40_media_allowed_cidrs: tuple[str, ...] = (),
@@ -516,6 +521,16 @@ def build_runtime_registry(
     )
     if not lan_deepseek_worker_tls_ca_file.strip():
         lan_deepseek_error = lan_deepseek_error or "LAN runtime CA file is not configured"
+    lan_qwen_url, lan_qwen_error = validate_lan_runtime_base_url(
+        lan_qwen_worker_url,
+        approved_hostname=lan_qwen_worker_hostname,
+        approved_cidrs=lan_qwen_worker_allowed_cidrs,
+        approved_path="/qwen",
+    )
+    if not lan_qwen_worker_tls_ca_file.strip():
+        lan_qwen_error = lan_qwen_error or "LAN runtime CA file is not configured"
+    if not lan_qwen_worker_api_key.strip():
+        lan_qwen_error = lan_qwen_error or "runtime control credential is not configured"
     lan_media_url, lan_media_error = validate_lan_runtime_base_url(
         lan_p40_media_url,
         approved_hostname=lan_p40_media_hostname,
@@ -580,6 +595,23 @@ def build_runtime_registry(
                 approved_hostname=lan_deepseek_worker_hostname.strip().lower().rstrip("."),
                 approved_cidrs=tuple(lan_deepseek_worker_allowed_cidrs),
                 approved_path="/deepseek",
+            ),
+            RuntimeAdapter(
+                name="lan-qwen-worker",
+                base_url=lan_qwen_url,
+                modalities=("llm",),
+                operations=("chat", "responses"),
+                requires_gpu=True,
+                health_path="/readyz",
+                openai_compatible=True,
+                configured=lan_qwen_error is None,
+                configuration_error=lan_qwen_error,
+                api_key=lan_qwen_worker_api_key.strip(),
+                tls_ca_file=lan_qwen_worker_tls_ca_file.strip(),
+                private_lan=True,
+                approved_hostname=lan_qwen_worker_hostname.strip().lower().rstrip("."),
+                approved_cidrs=tuple(lan_qwen_worker_allowed_cidrs),
+                approved_path="/qwen",
             ),
             RuntimeAdapter(
                 name="comfyui",

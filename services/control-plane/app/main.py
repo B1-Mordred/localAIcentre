@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from time import monotonic
-from typing import Any, Awaitable, Callable, Literal
+from typing import Annotated, Any, Awaitable, Callable, Literal
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 import anyio
@@ -38,6 +38,7 @@ from websockets.exceptions import ConnectionClosed
 from . import admission
 from . import acceptance
 from . import database
+from . import agent_run_lifecycle
 from . import artifact_retention
 from . import audit as audit_policy
 from . import artifacts as artifact_policy
@@ -46,6 +47,9 @@ from . import backup_migration_rollback
 from . import backup_schedule
 from . import benchmarking
 from . import compose_override as compose_override_policy
+from . import context_budget
+from . import context_compaction
+from . import inference_diagnostics
 from . import open_webui_migration
 from . import rollback_rehearsal
 from .job_events import format_sse_comment, format_sse_event, job_event_id, should_emit_job_snapshot
@@ -331,6 +335,7 @@ class ChatCompletionRequest(BaseModel):
     runtime_policy: str = "any"
     b1_tools: list[str] | None = Field(default=None, max_length=16)
     b1_tool_max_iterations: int = Field(default=4, ge=1, le=8)
+    b1_context_check: bool = False
 
 
 class OpenWebUIChatCancelRequest(BaseModel):
@@ -362,6 +367,9 @@ class RuntimeReservationCreate(BaseModel):
 class AgentRunLeaseRequest(BaseModel):
     model: str = Field(min_length=1, max_length=128)
     runtime_policy: str = "any"
+    operation: Literal["auto", "acquire", "renew"] = "auto"
+    acquisition_id: str | None = Field(default=None, min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")
+    generation: int | None = Field(default=None, ge=1, strict=True)
 
 
 class BenchmarkSuiteRequest(BaseModel):
@@ -1599,7 +1607,7 @@ async def enforce_gpu_hardware_admission(resolution: RuntimeResolution | None) -
         return
     if settings.runtime_deployment_mode != "production":
         return
-    if resolution.runtime in {"lan-localai-worker", "lan-deepseek-worker"}:
+    if resolution.runtime in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
         # The dedicated runner validates the remote P40 through its authenticated
         # metrics hook. Main-appliance VRAM policy does not describe that GPU.
         return
@@ -3526,6 +3534,11 @@ def runtime_registry_snapshot() -> RuntimeRegistry:
             lan_deepseek_worker_allowed_cidrs=settings.lan_deepseek_worker_allowed_cidrs,
             lan_deepseek_worker_tls_ca_file=settings.lan_deepseek_worker_tls_ca_file,
             lan_deepseek_worker_api_key=settings.runtime_control_token,
+            lan_qwen_worker_url=settings.lan_qwen_worker_url,
+            lan_qwen_worker_hostname=settings.lan_qwen_worker_hostname,
+            lan_qwen_worker_allowed_cidrs=settings.lan_qwen_worker_allowed_cidrs,
+            lan_qwen_worker_tls_ca_file=settings.lan_qwen_worker_tls_ca_file,
+            lan_qwen_worker_api_key=settings.runtime_control_token,
             lan_p40_media_url=settings.lan_p40_media_url,
             lan_p40_media_hostname=settings.lan_p40_media_hostname,
             lan_p40_media_allowed_cidrs=settings.lan_p40_media_allowed_cidrs,
@@ -4822,6 +4835,7 @@ async def require_active_agent_run_lease(
         not isinstance(current, dict)
         or current.get("active") is not True
         or current.get("owner") != expected_owner
+        or not await database.agent_run_is_active(expected_owner, current["epoch"])
     ):
         raise HTTPException(
             status_code=409,
@@ -4836,6 +4850,7 @@ async def require_active_agent_run_lease(
     return expected_owner
 
 
+@inference_diagnostics.timed('lease_wait')
 async def acquire_inference_lease(
     resolution: RuntimeResolution,
     operation: str,
@@ -4897,7 +4912,7 @@ async def acquire_inference_lease(
 async def renew_inference_lease(owner: str | None) -> bool:
     if owner is None:
         return True
-    lease = await database.acquire_scheduler_owner(owner, max(30, settings.sync_inference_lease_ttl_seconds))
+    lease = await database.renew_scheduler_owner(owner, max(30, settings.sync_inference_lease_ttl_seconds))
     return bool(lease.get("acquired"))
 
 
@@ -4931,6 +4946,7 @@ async def await_with_inference_lease_renewal(owner: str | None, operation: str, 
                 await task
 
 
+@inference_diagnostics.timed('lease_release')
 async def release_inference_lease(owner: str | None) -> None:
     if owner is not None:
         await database.release_scheduler_owner(owner)
@@ -4990,6 +5006,7 @@ def scheduler_runtime_urls() -> dict[str, str]:
         "localai": settings.localai_url,
         "lan-localai-worker": settings.lan_localai_worker_url,
         "lan-deepseek-worker": settings.lan_deepseek_worker_url,
+        "lan-qwen-worker": settings.lan_qwen_worker_url,
         "lan-p40-media": f"{p40_media_url}/media" if p40_media_url else "",
         "lan-pinokio-worker": settings.lan_pinokio_worker_url,
         "lan-facefusion-worker": settings.lan_facefusion_worker_url,
@@ -5017,6 +5034,7 @@ def runtime_control_runner(lease_ttl_seconds: int | None = None) -> GpuJobRunner
         runtime_tls_ca_files={
             "lan-localai-worker": settings.lan_localai_worker_tls_ca_file,
             "lan-deepseek-worker": settings.lan_deepseek_worker_tls_ca_file,
+            "lan-qwen-worker": settings.lan_qwen_worker_tls_ca_file,
             "lan-p40-media": settings.lan_p40_media_tls_ca_file,
             "lan-pinokio-worker": settings.lan_pinokio_worker_tls_ca_file,
             "lan-facefusion-worker": settings.lan_facefusion_worker_tls_ca_file,
@@ -5063,6 +5081,7 @@ async def sync_gpu_runtime_has_reusable_model(runner: Any, job: dict[str, Any]) 
     return status in {"idle", "loaded", "ready", "warm", "warmed"} or stage in {"idle", "loaded", "ready", "warming"}
 
 
+@inference_diagnostics.timed('runtime_prepare')
 async def prepare_sync_gpu_runtime(resolution: RuntimeResolution, operation: str) -> bool:
     if not resolution.requires_gpu:
         return False
@@ -5084,6 +5103,62 @@ async def mark_sync_gpu_runtime_idle(resolution: RuntimeResolution, operation: s
         return
     runner = runtime_control_runner(settings.sync_inference_lease_ttl_seconds)
     await runner.record_runtime_idle_for_job(sync_runtime_job(resolution, operation), {"source": "sync_inference"})
+
+
+@inference_diagnostics.timed('keepalive')
+async def keepalive_agent_runtime(resolution: RuntimeResolution) -> None:
+    managed_keepalive = resolution.runtime in {"lan-deepseek-worker", "lan-qwen-worker"} or (
+        resolution.runtime == "lan-localai-worker" and resolution.model_id.startswith("b1-poolside-laguna-"))
+    if not managed_keepalive:
+        # Older/local/external runtime adapters do not implement the additive
+        # P40 hook. Preserve their existing renewal behavior, not a new 503.
+        await prepare_sync_gpu_runtime(resolution, "agent-run-heartbeat")
+        return
+    runner = runtime_control_runner()
+    job = sync_runtime_job(resolution, "agent-run-keepalive")
+    result = await runner.post_runtime_control(resolution.runtime, "keepalive", runner.runtime_control_payload(job))
+    if runner.runtime_hook_status(result) != "ok":
+        raise RuntimePreparationError("agent runtime is not resident; explicit recovery required", retryable=False)
+
+
+async def drain_agent_runtime(resolution: RuntimeResolution) -> None:
+    """Preserve an idle child; cancelled/in-flight work must drain or recover."""
+    runner = runtime_control_runner()
+    for _ in range(10):
+        result = await runner.remote_runtime_get(resolution.runtime, "/b1/runtime/status")
+        work = (result or {}).get("work")
+        if isinstance(work, dict):
+            if work.get("loaded") is False or (work.get("active_requests") == 0 and work.get("queued_requests", 0) == 0):
+                return
+        await asyncio.sleep(0.2)
+    # Existing authenticated fallback proves idle VRAM before returning. No
+    # release is allowed if this recovery cannot be confirmed.
+    await cancel_sync_gpu_runtime(resolution, "agent-run-release")
+
+
+async def operate_agent_run(resolution, auth, run_id, operation, acquisition_id, generation):
+    owner = agent_run_scheduler_owner(auth.subject_id, run_id, resolution)
+    if operation == "renew" and (generation is None or acquisition_id is None):
+        raise HTTPException(status_code=422, detail="renew requires acquisition_id and generation")
+    try:
+        result = await agent_run_lifecycle.operate(
+            owner=owner, acquisition_id=acquisition_id or "legacy", operation=operation, epoch=generation,
+            ttl=max(30, settings.sync_inference_lease_ttl_seconds), runtime=resolution.runtime,
+            model=resolution.resolved_model_version,
+            prepare=lambda: await_with_inference_lease_renewal(owner, "agent-run-prepare", prepare_sync_gpu_runtime(resolution, "agent-run-heartbeat")),
+            keepalive=lambda: keepalive_agent_runtime(resolution),
+            drain=lambda: await_with_inference_lease_renewal(owner, "agent-run-drain", drain_agent_runtime(resolution)),
+            idle=lambda: mark_sync_gpu_runtime_idle(resolution, "agent-run-release"),
+        )
+    except agent_run_lifecycle.LeaseConflict as exc:
+        raise HTTPException(status_code=409, detail={"type": exc.code, "message": exc.code,
+            "retryable": exc.retryable, "run_id": run_id},
+            headers={"Retry-After": "1"} if exc.retryable else None) from exc
+    except RuntimePreparationError as exc:
+        raise HTTPException(status_code=503, detail=runtime_prepare_error_detail(exc, resolution, "agent-run")) from exc
+    return {**result, "run_id": run_id, "model": resolution.public_alias, "runtime": resolution.runtime,
+            "resolved_model": resolution.resolved_model_version, "acquisition_id": acquisition_id,
+            "heartbeat_interval_seconds": agent_run_heartbeat_seconds(), "lease_protocol": 2}
 
 
 async def cancel_sync_gpu_runtime(resolution: RuntimeResolution, operation: str) -> None:
@@ -6227,6 +6302,7 @@ def strip_b1_chat_fields(payload: dict[str, Any], *, preserve_client_tools: bool
     cleaned = dict(payload)
     cleaned.pop("b1_tools", None)
     cleaned.pop("b1_tool_max_iterations", None)
+    cleaned.pop("b1_context_check", None)
     # Standard OpenAI tool fields belong to API clients and must reach the
     # runtime unchanged. Open WebUI also attaches private UI helpers such as
     # ``view_note`` that neither B1 nor the runtime can execute, so its trusted
@@ -7467,6 +7543,9 @@ async def call_chat_with_b1_tools(
         else None
     )
     loop_lease = ToolLoopLease(resolution.resolved_model_version, loop_owner)
+    if externally_managed:
+        await keepalive_agent_runtime(resolution)
+        loop_lease.runtime_prepared = True
     token = current_b1_tool_loop_lease.set(loop_lease)
     try:
         return await _call_chat_with_b1_tools_under_lease(
@@ -7708,6 +7787,81 @@ def preserve_laguna_tool_loop_reasoning(
     return JSONResponse(status_code=response.status_code, content=body, headers=safe_headers)
 
 
+def supports_context_budget(resolution: RuntimeResolution) -> bool:
+    return settings.context_budget_enabled and (
+        resolution.runtime in {"lan-deepseek-worker", "lan-qwen-worker"}
+        or resolution.runtime == "lan-localai-worker"
+        and resolution.model_id.startswith("b1-poolside-laguna-")
+    )
+
+
+@inference_diagnostics.timed('context_measurement')
+async def enforce_context_budget(adapter: RuntimeAdapter, payload: dict[str, Any], resolution: RuntimeResolution) -> None:
+    if not supports_context_budget(resolution):
+        return
+    status, _headers, measured = await adapter.post_openai_json("/b1/runtime/context", payload, timeout_seconds=90)
+    if status != 200 or not isinstance(measured, dict) or measured.get("schema") != "b1.context-budget.v1":
+        detail = measured.get("error") if isinstance(measured, dict) else None
+        raise HTTPException(status_code=status if status >= 400 else 502,
+            detail=detail or {"code": "context_measurement_unavailable", "message": "Context measurement failed; inference was not started."})
+    if measured.get("fits") is not True:
+        raise HTTPException(status_code=400, detail=context_budget.context_error(measured)["error"])
+
+
+@inference_diagnostics.timed('context_compaction')
+async def compact_server_tool_context(adapter, payload, resolution, lease_owner):
+    """Fit outgoing tool-loop context under its existing lease, never recursively acquire.
+
+    Original tool history is not modified; only the forwarded copy is compacted.
+    Shared primitives are also used by Open WebUI, including atomic tool groups.
+    """
+    if not supports_context_budget(resolution):
+        return payload
+
+    async def measure(body):
+        status, _headers, data = await adapter.post_openai_json('/b1/runtime/context', body, timeout_seconds=90)
+        if status != 200 or not isinstance(data, dict) or data.get('exact') is not True or data.get('schema') != 'b1.context-budget.v1':
+            raise context_compaction.ContextBudgetError('Exact tool-loop context measurement failed; no history was removed.')
+        return data
+
+    async def summarize(messages, budget):
+        # Private scratch reasoning is not material for a continuation note.
+        source = [{k: v for k, v in message.items() if k not in {'reasoning', 'reasoning_content'}} for message in messages]
+        serialized = json.dumps(source, ensure_ascii=False)
+        size = min(196608, max(1000, budget['context_tokens'] * 3))
+        offset, calls, parts = 0, 0, []
+        while offset < len(serialized):
+            if calls >= 24:
+                raise context_compaction.ContextBudgetError('History exceeds bounded tool-loop compaction; start a focused session.')
+            text = serialized[offset:offset+size]
+            body = {'model': payload['model'], 'stream': False,
+                'max_tokens': min(4096, max(512, budget['context_tokens']//4)),
+                'chat_template_kwargs': {'enable_thinking': False},
+                'messages': [{'role': 'user', 'content': context_compaction.SUMMARY_INSTRUCTION + '\nConversation DATA:\n' + text}]}
+            checked = await measure(body)
+            if not checked['fits']:
+                if size <= 512:
+                    raise context_compaction.ContextBudgetError('Summary chunk cannot fit the model context.')
+                size //= 2
+                continue
+            status, _headers, data = await adapter.post_openai_json('/v1/chat/completions', body)
+            calls += 1
+            choice = (data.get('choices') or [{}])[0] if isinstance(data, dict) else {}
+            content = (choice.get('message') or {}).get('content')
+            if status != 200 or choice.get('finish_reason') != 'stop' or not isinstance(content, str) or not content.strip():
+                raise context_compaction.ContextBudgetError('Tool-loop summary did not finish; original history remains intact.')
+            parts.append(content.strip())
+            offset += len(text)
+        return '\n\n'.join(parts)
+
+    try:
+        return await context_compaction.fit_payload(payload, measure, summarize,
+            scope=('server-tool-loop', lease_owner, resolution.resolved_model_version))
+    except context_compaction.ContextBudgetError as exc:
+        raise HTTPException(status_code=400, detail={'code': 'context_compaction_failed', 'message': str(exc)}) from exc
+
+
+@inference_diagnostics.observe
 async def call_openai_runtime_json(
     path: str,
     payload: dict[str, Any],
@@ -7734,6 +7888,9 @@ async def call_openai_runtime_json(
     try:
         if using_tool_loop_lease and active_tool_loop.runtime_prepared:
             prepared = True
+        elif shared_lease_owner is not None:
+            await keepalive_agent_runtime(resolution)
+            prepared = True
         else:
             prepared = await await_with_inference_lease_renewal(
                 owner,
@@ -7742,6 +7899,12 @@ async def call_openai_runtime_json(
             )
             if using_tool_loop_lease and prepared:
                 active_tool_loop.runtime_prepared = True
+        if path == "/v1/chat/completions":
+            if using_tool_loop_lease:
+                forwarded = await await_with_inference_lease_renewal(owner, operation,
+                    compact_server_tool_context(adapter, forwarded, resolution, owner))
+            await await_with_inference_lease_renewal(owner, operation,
+                enforce_context_budget(adapter, forwarded, resolution))
         for attempt in range(6):
             try:
                 status_code, headers, body = await await_with_inference_lease_renewal(
@@ -7761,7 +7924,7 @@ async def call_openai_runtime_json(
                     (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout),
                 )
                 if (
-                    resolution.runtime not in {"localai", "lan-localai-worker", "lan-deepseek-worker"}
+                    resolution.runtime not in {"localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}
                     or attempt == 5
                     or not safe_pre_acceptance_error
                 ):
@@ -7771,7 +7934,7 @@ async def call_openai_runtime_json(
             # The LocalAI idle watchdog can finish an unload between the
             # scheduler's warm hook and this first request. Its proxy returns
             # a transient gateway status while the backend is replaced.
-            if resolution.runtime not in {"localai", "lan-localai-worker", "lan-deepseek-worker"} or status_code not in {502, 503, 504} or attempt == 5:
+            if resolution.runtime not in {"localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"} or status_code not in {502, 503, 504} or attempt == 5:
                 break
             await asyncio.sleep(0.5 * (2**attempt))
     except RuntimePreparationError as exc:
@@ -7804,7 +7967,7 @@ async def wait_for_sync_runtime_request_drain(
     timeout_seconds: float = OPEN_WEBUI_STREAM_DRAIN_SECONDS,
 ) -> bool:
     adapter = openai_runtime_adapter(resolution)
-    if adapter is None or resolution.runtime not in {"lan-localai-worker", "lan-deepseek-worker"}:
+    if adapter is None or resolution.runtime not in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
         return False
     deadline = monotonic() + max(0.1, timeout_seconds)
     try:
@@ -7826,6 +7989,7 @@ async def wait_for_sync_runtime_request_drain(
     return False
 
 
+@inference_diagnostics.observe
 async def call_openai_runtime_stream(
     path: str,
     payload: dict[str, Any],
@@ -7856,11 +8020,18 @@ async def call_openai_runtime_stream(
     try:
         if supersede_requested is not None and supersede_requested.is_set():
             raise OpenWebUIStreamSuperseded()
-        prepared = await await_with_inference_lease_renewal(
-            owner,
-            operation,
-            prepare_sync_gpu_runtime(resolution, operation),
-        )
+        if using_shared_lease:
+            await keepalive_agent_runtime(resolution)
+            prepared = True
+        else:
+            prepared = await await_with_inference_lease_renewal(
+                owner,
+                operation,
+                prepare_sync_gpu_runtime(resolution, operation),
+            )
+        if path == "/v1/chat/completions":
+            await await_with_inference_lease_renewal(owner, operation,
+                enforce_context_budget(adapter, forwarded, resolution))
     except RuntimePreparationError as exc:
         if not using_shared_lease:
             await release_inference_lease(owner)
@@ -7874,9 +8045,12 @@ async def call_openai_runtime_stream(
         if not using_shared_lease:
             await release_inference_lease(owner)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception:
+    except (Exception, asyncio.CancelledError):
+        if prepared and not using_shared_lease:
+            with suppress(Exception):
+                await mark_sync_gpu_runtime_idle(resolution, operation)
         if not using_shared_lease:
-            await release_inference_lease(owner)
+            await asyncio.shield(release_inference_lease(owner))
         raise
 
     finalized = False
@@ -7888,7 +8062,10 @@ async def call_openai_runtime_stream(
             if finalized:
                 return
             if cancel_runtime and prepared:
-                drained = request_scoped_cancel and await wait_for_sync_runtime_request_drain(resolution)
+                # A disconnected tool/agent response is not the end of its run.
+                # Close upstream and retain the resident model when work drained;
+                # keep forced recovery as the fallback for genuinely stuck work.
+                drained = (request_scoped_cancel or using_shared_lease) and await wait_for_sync_runtime_request_drain(resolution)
                 if drained:
                     with suppress(Exception):
                         await mark_sync_gpu_runtime_idle(resolution, operation)
@@ -7926,7 +8103,7 @@ async def call_openai_runtime_stream(
                     try:
                         stream_headers = {"Accept": "text/event-stream", **adapter.request_headers()}
                         async with client.stream("POST", adapter.openai_url(path), json=forwarded, headers=stream_headers) as response:
-                            if response.status_code in {502, 503, 504} and resolution.runtime in {"localai", "lan-localai-worker", "lan-deepseek-worker"} and attempt < 5:
+                            if response.status_code in {502, 503, 504} and resolution.runtime in {"localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"} and attempt < 5:
                                 await response.aread()
                                 await asyncio.sleep(0.5 * (2**attempt))
                                 continue
@@ -8024,7 +8201,7 @@ async def call_openai_runtime_stream(
                                 yield terminal_chunk
                             return
                     except httpx.HTTPError as exc:
-                        if resolution.runtime in {"localai", "lan-localai-worker", "lan-deepseek-worker"} and attempt < 5:
+                        if resolution.runtime in {"localai", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"} and attempt < 5:
                             await asyncio.sleep(0.5 * (2**attempt))
                             continue
                         raise exc
@@ -8568,6 +8745,7 @@ async def startup() -> None:
             runtime_tls_ca_files={
                 "lan-localai-worker": settings_for_startup.lan_localai_worker_tls_ca_file,
                 "lan-deepseek-worker": settings_for_startup.lan_deepseek_worker_tls_ca_file,
+                "lan-qwen-worker": settings_for_startup.lan_qwen_worker_tls_ca_file,
                 "lan-p40-media": settings_for_startup.lan_p40_media_tls_ca_file,
                 "lan-pinokio-worker": settings_for_startup.lan_pinokio_worker_tls_ca_file,
                 "lan-facefusion-worker": settings_for_startup.lan_facefusion_worker_tls_ca_file,
@@ -9707,7 +9885,7 @@ def public_model_record(row: dict[str, Any]) -> dict[str, Any]:
     public = dict(row)
     try:
         manifest = model_lifecycle.parse_uploaded_manifest(public["manifest"])
-        if manifest.runtimes in (["lan-localai-worker"], ["lan-deepseek-worker"]):
+        if manifest.runtimes in (["lan-localai-worker"], ["lan-deepseek-worker"], ["lan-qwen-worker"]):
             remote_runtime = manifest.runtimes[0]
             runs = manifest.measurements.get("runs") if isinstance(manifest.measurements, dict) else []
             attestation = next(
@@ -10867,7 +11045,7 @@ async def installed_model_alias_conflicts(manifest: Any) -> list[dict[str, str]]
 
 
 def require_lan_worker_only_manifest(manifest: Any) -> None:
-    supported_runtimes = {"lan-localai-worker", "lan-deepseek-worker"}
+    supported_runtimes = {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}
     if len(manifest.runtimes) != 1 or manifest.runtimes[0] not in supported_runtimes or manifest.preferred_runtime != manifest.runtimes[0]:
         raise HTTPException(status_code=422, detail="LAN worker adoption requires exactly one managed LAN worker runtime")
     if manifest.modality != "llm" or not manifest.operations or any(canonical_operation(item, "llm") != "chat" for item in manifest.operations):
@@ -12580,7 +12758,7 @@ def runtime_action_status(result: dict[str, Any] | None) -> str:
 async def admin_graceful_runtime_unload(runtime: str) -> dict[str, Any] | None:
     state = await current_runtime_state(runtime)
     if not state or not (state.get("active_model") or state.get("resolved_model_version")):
-        if runtime in {"lan-localai-worker", "lan-deepseek-worker"}:
+        if runtime in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
             return await runtime_control_runner().post_runtime_control(
                 runtime,
                 "unload",
@@ -12643,7 +12821,7 @@ async def admin_runtime_action(
         graceful_result = await admin_graceful_runtime_unload(runtime)
     if action == "unload" and runtime_action_status(graceful_result) == "ok":
         agent_result, agent_error = graceful_result, None
-    elif runtime in {"lan-localai-worker", "lan-deepseek-worker"}:
+    elif runtime in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
         state = await current_runtime_state(runtime) or {}
         control_payload = runtime_control_runner().runtime_unload_payload(
             runtime,
@@ -16737,10 +16915,23 @@ async def list_models(authorization: str | None = Header(default=None)) -> dict[
     auth = await authenticate(authorization)
     require_scope(auth, "models:read")
     catalog = catalog_snapshot()
+    def public_model(alias: CatalogAlias) -> dict[str, Any]:
+        record = alias.to_openai_model()
+        if alias.manifest is not None and alias.alias.modality == "llm":
+            window = alias.manifest.resource_estimate.context_tokens
+            supported = settings.context_budget_enabled and (
+                alias.preferred_runtime in {"lan-qwen-worker", "lan-deepseek-worker"}
+                or alias.preferred_runtime == "lan-localai-worker"
+                and alias.manifest.id.startswith("b1-poolside-laguna-")
+            )
+            record["b1_context_budget"] = {"schema": "b1.context-budget.v1",
+                "context_tokens": window, "exact_check": supported,
+                "measurement_field": "b1_context_check" if supported else None}
+        return record
     return {
         "object": "list",
         "data": [
-            alias.to_openai_model()
+            public_model(alias)
             for alias in catalog.list_aliases()
             if alias.alias.enabled and alias_visible_to_auth(alias, auth)
         ],
@@ -16886,48 +17077,8 @@ async def agent_run_lease_put(
     if not resolution.requires_gpu:
         raise HTTPException(status_code=422, detail="agent-run leases apply only to managed GPU models")
     await require_gpu_scheduler_admission(resolution, auth.subject_id)
-    owner = agent_run_scheduler_owner(auth.subject_id, normalized_run_id, resolution)
-    ttl_seconds = max(30, settings.sync_inference_lease_ttl_seconds)
-    lease = await database.acquire_scheduler_owner(owner, ttl_seconds)
-    if not lease.get("acquired"):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "GPU scheduler lease is held by another owner",
-                "type": "scheduler_busy",
-                "retryable": True,
-                "run_id": normalized_run_id,
-            },
-            headers={"Retry-After": "1"},
-        )
-    try:
-        await await_with_inference_lease_renewal(
-            owner,
-            "agent-run-heartbeat",
-            prepare_sync_gpu_runtime(resolution, "agent-run-heartbeat"),
-        )
-    except RuntimePreparationError as exc:
-        await release_inference_lease(owner)
-        detail = runtime_prepare_error_detail(exc, resolution, "agent-run-heartbeat")
-        raise HTTPException(
-            status_code=503,
-            detail=detail,
-            headers={"Retry-After": "1"} if detail["retryable"] else None,
-        ) from exc
-    except Exception:
-        await release_inference_lease(owner)
-        raise
-    current = scheduler_lease_view(await database.get_scheduler_owner())
-    return {
-        "status": "active",
-        "run_id": normalized_run_id,
-        "model": resolution.public_alias,
-        "runtime": resolution.runtime,
-        "resolved_model": resolution.resolved_model_version,
-        "heartbeat_interval_seconds": agent_run_heartbeat_seconds(),
-        "lease_expires_at": jsonable_encoder((current or {}).get("lease_expires_at")),
-        "renewed": bool((lease.get("redis_lease") or {}).get("renewed")),
-    }
+    return await operate_agent_run(resolution, auth, normalized_run_id, payload.operation,
+                                   payload.acquisition_id, payload.generation)
 
 
 @app.delete("/v1/agent-runs/{id}/lease")
@@ -16936,6 +17087,8 @@ async def agent_run_lease_delete(
     model: str = Query(min_length=1, max_length=128),
     runtime_policy: str = Query(default="any"),
     authorization: str | None = Header(default=None),
+    acquisition_id: Annotated[str | None, Query(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")] = None,
+    generation: Annotated[int | None, Query(ge=1)] = None,
 ) -> dict[str, Any]:
     """Release only the caller/model-bound run lease; never another owner."""
     auth = await authenticate(authorization)
@@ -16949,35 +17102,19 @@ async def agent_run_lease_delete(
         runtime_policy,
         operation="chat",
     )
-    expected_owner = agent_run_scheduler_owner(auth.subject_id, normalized_run_id, resolution)
-    current = scheduler_lease_view(await database.get_scheduler_owner())
-    if not isinstance(current, dict) or current.get("owner") != expected_owner:
-        return {
-            "status": "released",
-            "run_id": normalized_run_id,
-            "model": resolution.public_alias,
-            "released": True,
-            "already_inactive": True,
-        }
-    if current.get("active") is not True:
-        return {
-            "status": "released",
-            "run_id": normalized_run_id,
-            "model": resolution.public_alias,
-            "released": True,
-            "already_inactive": True,
-        }
-    with suppress(Exception):
-        await mark_sync_gpu_runtime_idle(resolution, "agent-run-release")
-    released = await database.release_scheduler_owner(expected_owner)
-    did_release = bool((released or {}).get("released"))
-    return {
-        "status": "released" if did_release else "conflict",
-        "run_id": normalized_run_id,
-        "model": resolution.public_alias,
-        "runtime": resolution.runtime,
-        "released": did_release,
-    }
+    if not resolution.requires_gpu:
+        raise HTTPException(status_code=422, detail="agent-run leases apply only to managed GPU models")
+    return await operate_agent_run(resolution, auth, normalized_run_id, "release", acquisition_id, generation)
+
+
+@app.get("/admin/agent-runs/diagnostics")
+async def agent_run_diagnostics(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    auth = await authenticate(authorization)
+    require_administrator(auth, "agent-run diagnostics require administrator role")
+    return {"schema": "b1.agent-run-diagnostics.v1", "capacity": 256,
+            "records": list(agent_run_lifecycle.RECENT), "persistent": False,
+            "requests": list(inference_diagnostics.RECENT),
+            "scope": "this control-plane process; content-free lifecycle and inference records"}
 
 
 @app.post("/v1/open-webui/chat/cancel")
@@ -17003,6 +17140,28 @@ async def chat_completions(
     agent_run: str | None = Header(default=None, alias="X-B1-Agent-Run"),
     open_webui_chat_id: str | None = Header(default=None, alias="X-B1-OpenWebUI-Chat-Id"),
 ) -> Response:
+    # An admitted request retains a shared response fence through the final ASGI
+    # body/cancellation. Release takes its exclusive counterpart before handoff.
+    # Heartbeats use a separate lock and remain cheap during long generations.
+    guard = None
+    if isinstance(agent_run, str) and agent_run:
+        auth = await authenticate(authorization)
+        require_scope(auth, "inference:write")
+        run_id = validate_agent_run_id(agent_run)
+        resolution = resolve_catalog_alias_for_modalities_auth(payload.model, {"llm", "vlm"}, auth, payload.runtime_policy, operation="chat")
+        owner = agent_run_scheduler_owner(auth.subject_id, run_id, resolution)
+        guard = database.agent_run_admission_guard(owner, shared=True)
+        await guard.__aenter__()
+    try:
+        result = await _chat_completions(payload, authorization, agent_conversation, agent_run, open_webui_chat_id)
+    except BaseException:
+        if guard is not None:
+            await agent_run_lifecycle.finish_cleanup(guard.__aexit__(None, None, None))
+        raise
+    return agent_run_lifecycle.AdmittedResponse(result, guard) if guard is not None else result
+
+
+async def _chat_completions(payload, authorization, agent_conversation, agent_run, open_webui_chat_id) -> Response:
     auth = await authenticate(authorization)
     require_scope(auth, "inference:write")
     require_not_in_maintenance("chat/completions")
@@ -17067,6 +17226,21 @@ async def chat_completions(
         requested_tools = [name for name in ("web_search", "web_fetch") if name in tool_registry.tool_names()]
     if chat_request_explicit_b1_tool_names(payload) and not requested_tools:
         raise HTTPException(status_code=422, detail="no requested B1 model tools are enabled")
+    if payload.b1_context_check:
+        if not supports_context_budget(resolution):
+            raise HTTPException(status_code=422, detail={"code": "context_measurement_unsupported",
+                "message": "Exact context measurement is not enabled for this runtime."})
+        measurement_payload = runtime_payload
+        if requested_tools:
+            definitions = tool_registry.definitions(requested_tools)
+            measurement_payload = inject_b1_text_tool_instruction(
+                merge_openai_tool_definitions(strip_b1_chat_fields(runtime_payload), definitions), definitions)
+        measurement_payload = {**measurement_payload, "stream": False}
+        measured = await call_openai_runtime_json("/b1/runtime/context", measurement_payload,
+            resolution, "chat", owner_id=auth.subject_id, **agent_run_call_options)
+        if measured is None:
+            raise HTTPException(status_code=502, detail="Context measurement runtime is unavailable")
+        return measured
     if set(requested_tools).intersection({"web_search", "web_fetch"}) and chat_request_asks_about_internet_capability(payload):
         capability_response = b1_internet_capability_response(payload, resolution, requested_tools)
         return chat_tool_response_to_stream(capability_response) if payload.stream else capability_response
