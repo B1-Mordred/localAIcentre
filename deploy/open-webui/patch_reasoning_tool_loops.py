@@ -9,32 +9,22 @@ FUNCTION_ANCHOR = '''def get_reasoning_format(model: dict) -> str | None:
     Determine how reasoning should be included in reconstructed messages.
 
     Returns:
-        'think_tags': Ollama expects <think> tags in content.
+        'thinking': Ollama expects reasoning in the native thinking field.
+        'think_tags': wrap reasoning in <think> tags inside content.
         'reasoning_content': llama.cpp supports reasoning_content as a top-level field.
+        'reasoning': vLLM and OpenRouter accept reasoning as a top-level field.
         None: skip reasoning (safe default for strict providers).
     """
     provider = model.get('provider', '')
-    if provider == 'ollama':
-        return 'think_tags'
+    if model.get('owned_by') == 'ollama':
+        return 'thinking'
     if provider == 'llama.cpp':
         return 'reasoning_content'
+    if provider in ('vllm', 'openrouter'):
+        return 'reasoning'
     return None
 '''
-FUNCTION_REPLACEMENT = '''def get_reasoning_format(model: dict) -> str | None:
-    """
-    Determine how reasoning should be included in reconstructed messages.
-
-    Returns:
-        'think_tags': Ollama expects <think> tags in content.
-        'reasoning_content': llama.cpp or an explicitly capable OpenAI-compatible
-            model supports reasoning_content as a top-level field.
-        None: skip reasoning (safe default for strict providers).
-    """
-    provider = model.get('provider', '')
-    if provider == 'ollama':
-        return 'think_tags'
-    if provider == 'llama.cpp':
-        return 'reasoning_content'
+FUNCTION_REPLACEMENT = FUNCTION_ANCHOR.removesuffix('    return None\n') + '''
 
     # B1 is exposed to OpenWebUI as an OpenAI-compatible provider. Its model
     # records retain the upstream capability object in the merged model, the
@@ -63,7 +53,7 @@ def patch_reasoning_tool_loops(path: Path = MIDDLEWARE_PATH) -> None:
     source = path.read_text(encoding="utf-8")
     if FUNCTION_REPLACEMENT in source:
         return
-    if FUNCTION_ANCHOR not in source:
+    if source.count(FUNCTION_ANCHOR) != 1:
         raise RuntimeError("Open WebUI reasoning-format anchor not found")
     path.write_text(source.replace(FUNCTION_ANCHOR, FUNCTION_REPLACEMENT, 1), encoding="utf-8")
 

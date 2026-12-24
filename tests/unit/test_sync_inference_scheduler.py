@@ -204,6 +204,31 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         result = asyncio.run(main.request_open_webui_stream_cancel("missing-conversation"))
         self.assertEqual(result, {"status": "ok", "active": False, "completed": True})
 
+    def test_inference_host_uses_configured_chat_route_not_preference(self) -> None:
+        from types import SimpleNamespace
+
+        alias = SimpleNamespace(
+            status="installed", preferred_runtime="lan-localai-worker",
+            runtimes=["lan-localai-worker", "localai"], operations=["chat"],
+            alias=SimpleNamespace(alias="chat-quality", modality="llm"),
+            manifest=SimpleNamespace(id="test", version="1", resource_estimate=SimpleNamespace(vram_gib=1)),
+            decision=SimpleNamespace(label="expected"), cpu_residency=SimpleNamespace(allowed=False),
+        )
+        adapter = main.RuntimeAdapter("localai", "http://localai", ("llm",), ("chat",), True)
+        remote = replace(adapter, name="lan-localai-worker")
+        for candidates, host in (
+            ([adapter, remote], "P40"), ([adapter, replace(remote, configured=False)], "B1"), ([], None),
+        ):
+            with patch.object(main, "runtime_registry", main.RuntimeRegistry(candidates)):
+                self.assertEqual(main.model_inference_host(alias), host)
+        alias.preferred_runtime = main.FACEFUSION_RUNTIME
+        self.assertEqual(main.model_inference_host(alias), "P40")
+        alias.status = "uninstalled"
+        self.assertIsNone(main.model_inference_host(alias))
+        self.assertEqual(main.inference_host("audio-cpu"), "B1")
+        self.assertEqual(main.inference_host("lan-p40-media"), "P40")
+        self.assertIsNone(main.inference_host("unknown"))
+
     def test_open_webui_status_sse_uses_native_status_event(self) -> None:
         raw = main.open_webui_status_sse("Waiting for the P40 worker", done=False)
         payload = json.loads(raw.removeprefix("data: ").strip())
@@ -1768,13 +1793,13 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         main.open_webui_streams.clear()
         self.addCleanup(main.open_webui_streams.clear)
 
-        async def exercise() -> list[str]:
+        async def exercise(resolution: main.RuntimeResolution) -> list[str]:
             nonlocal gate
             gate = asyncio.Event()
             response = await main.call_open_webui_runtime_stream(
                 "/v1/chat/completions",
                 {"stream": True},
-                self.lan_worker_resolution(),
+                resolution,
                 "chat",
                 conversation_key="conversation-a",
                 owner_id=main.OPEN_WEBUI_CLIENT_ID,
@@ -1789,12 +1814,38 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 chunks.append(chunk)
             return [chunk.decode() if isinstance(chunk, bytes) else chunk for chunk in chunks]
 
-        chunks = asyncio.run(exercise())
+        for runtime, host in (
+            ("localai", "B1"), ("lan-localai-worker", "P40"), ("lan-qwen-worker", "P40"),
+            ("lan-deepseek-worker", "P40"), ("openai-compatible", None),
+        ):
+            with self.subTest(runtime=runtime):
+                # The actual selected runtime wins even if GPT-OSS prefers the P40.
+                resolution = replace(self.lan_worker_resolution(), runtime=runtime)
+                chunks = asyncio.run(exercise(resolution))
+                events = [json.loads(chunk.removeprefix("data: "))["event"]["data"] for chunk in chunks[:2]]
+                self.assertEqual(events, [
+                    {"description": f"Waiting for the {host or 'inference'} worker", "done": False},
+                    {"description": f"{host or 'Inference'} worker acquired", "done": True},
+                ])
+                self.assertIn("[DONE]", chunks[-1])
+                self.assertEqual(main.open_webui_streams, {})
 
-        self.assertIn("Waiting for the P40 worker", chunks[0])
-        self.assertTrue(any("P40 worker acquired" in chunk for chunk in chunks))
-        self.assertTrue(any("[DONE]" in chunk for chunk in chunks))
-        self.assertEqual(main.open_webui_streams, {})
+    def test_open_webui_rejected_handoff_does_not_claim_acquisition(self) -> None:
+        self.patch_attr("call_openai_runtime_stream", AsyncMock(side_effect=main.HTTPException(503, "not available")))
+
+        async def exercise() -> str:
+            response = await main.call_open_webui_runtime_stream(
+                "/v1/chat/completions", {"stream": True}, self.resolution(), "chat",
+                conversation_key="rejected", owner_id=main.OPEN_WEBUI_CLIENT_ID,
+            )
+            return "".join([chunk async for chunk in response.body_iterator])
+
+        text = asyncio.run(exercise())
+        self.assertIn("Waiting for the B1 worker", text)
+        self.assertNotIn("P40", text)
+        self.assertNotIn("acquired", text)
+        self.assertIn("b1_admission_error", text)
+        self.assertNotIn("rejected", main.open_webui_streams)
 
     def test_new_same_conversation_stream_supersedes_previous_stream(self) -> None:
         call_count = 0
@@ -1841,6 +1892,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
 
         self.assertIn("superseded", first_text.lower())
         self.assertIn("Stopping the previous response", second_text)
+        self.assertIn("Waiting for the P40 worker", second_text)
         self.assertIn("P40 worker acquired", second_text)
         self.assertEqual(main.open_webui_streams, {})
 

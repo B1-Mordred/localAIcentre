@@ -311,6 +311,21 @@ class SelfTestTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("runtime-action allowlist contains services outside the service allowlist", result["detail"])
 
+    def test_gateway_embedding_policy_is_host_specific(self) -> None:
+        headers = {
+            "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Referrer-Policy": "same-origin",
+            "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
+        }
+        for key in ("pinokio", "facefusion"):
+            self.assertEqual(selftest.gateway_security_header_failures(headers, route_keys=[key]), [])
+            unsafe = {**headers, "Referrer-Policy": "same-origin, unsafe-url"}
+            self.assertTrue(selftest.gateway_security_header_failures(unsafe, route_keys=[key]))
+        for keys in ([], ["chat"], ["api"], ["pinokio", "api"]):
+            self.assertTrue(selftest.gateway_security_header_failures(headers, route_keys=keys))
+
     def test_gateway_security_header_failures_require_caddy_headers(self) -> None:
         self.assertEqual(
             selftest.gateway_security_header_failures(

@@ -78,7 +78,9 @@ class OpenWebUIReasoningToolLoopTests(unittest.TestCase):
         patcher = load_patcher()
         _source, get_reasoning_format = patched_function(patcher)
 
-        self.assertEqual(get_reasoning_format({"provider": "ollama"}), "think_tags")
+        self.assertEqual(get_reasoning_format({"owned_by": "ollama"}), "thinking")
+        for provider in ("vllm", "openrouter"):
+            self.assertEqual(get_reasoning_format({"provider": provider}), "reasoning")
         self.assertEqual(get_reasoning_format({"provider": "llama.cpp"}), "reasoning_content")
 
     def test_ordinary_openai_compatible_models_remain_strict(self) -> None:

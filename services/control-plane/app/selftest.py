@@ -403,13 +403,21 @@ def runtime_agent_mutation_guard_check(payload: dict[str, Any] | None) -> dict[s
     return check(name, "ok", "runtime-agent mutation surface is authenticated, allowlisted, mTLS-protected, and rate-limited", data)
 
 
-def gateway_security_header_failures(headers: Mapping[str, str]) -> list[str]:
+def gateway_security_header_failures(headers: Mapping[str, str], *, route_keys: list[str] | None = None) -> list[str]:
     normalized = {str(name).lower(): str(value).lower() for name, value in headers.items()}
     failures: list[str] = []
-    for header, required_tokens in REQUIRED_GATEWAY_SECURITY_HEADERS.items():
+    required = REQUIRED_GATEWAY_SECURITY_HEADERS
+    # Only the two embedded UIs have Caddy's pinokio_security_headers policy.
+    # Unknown or shared hostnames must not gain the exception.
+    if route_keys in (["pinokio"], ["facefusion"]):
+        required = {**required, "x-frame-options": ("sameorigin",), "referrer-policy": ("same-origin",)}
+    for header, required_tokens in required.items():
         value = normalized.get(header, "")
         if not value:
             failures.append(f"missing {header}")
+            continue
+        if header in {"x-frame-options", "referrer-policy"} and value.strip() != required_tokens[0]:
+            failures.append(f"{header} must be {required_tokens[0]}")
             continue
         missing_tokens = [token for token in required_tokens if token not in value]
         if missing_tokens:

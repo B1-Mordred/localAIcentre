@@ -144,7 +144,7 @@ class ComposePolicyTests(unittest.TestCase):
         self.assertIn("bootstrap", open_webui.get("depends_on", {}))
         self.assertEqual(control_plane["environment"]["B1_OPEN_WEBUI_API_KEY_FILE"], "/run/secrets/open_webui_api_key")
         dockerfile = (ROOT / "deploy" / "open-webui" / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ghcr.io/open-webui/open-webui:v0.11.0@sha256:21a1ece1e32d1c79681c8d6b36a6f2f54abeb96d0f648965d793265dbef541f6", dockerfile)
+        self.assertIn("ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076", dockerfile)
         self.assertIn("COPY b1_cancel_bridge.py /app/backend/open_webui/b1_cancel_bridge.py", dockerfile)
         self.assertIn("python /tmp/b1-patch-open-webui-tasks.py", dockerfile)
         self.assertIn("python /tmp/b1-patch-open-webui-managed-web-defaults.py", dockerfile)

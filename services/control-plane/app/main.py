@@ -84,8 +84,10 @@ from .auth import (
 )
 from .catalog import ID_PATTERN, MODALITIES, RUNTIME_NAMES, CatalogAlias, CatalogError, ModelCatalog, canonical_operation, load_catalog, runtime_smoke_summary_for_manifest
 from .executor import (
+    CPU_RUNTIMES,
     GPU_RUNTIMES,
     GPU_STATE_STEPS,
+    LAN_MANAGED_GPU_RUNTIMES,
     CpuJobRunner,
     GpuJobRunner,
     ModelDownloadRunner,
@@ -4908,6 +4910,29 @@ async def request_open_webui_stream_cancel(conversation_key: str) -> dict[str, A
     }
 
 
+def inference_host(runtime: str) -> str | None:
+    """Public device label shared by the picker and live stream, never a URL."""
+    if runtime in LAN_MANAGED_GPU_RUNTIMES:
+        return "P40"
+    if runtime in GPU_RUNTIMES or runtime in CPU_RUNTIMES:
+        return "B1"
+    return None
+
+
+def model_inference_host(alias: CatalogAlias) -> str | None:
+    if alias.manifest is None or alias.status != "installed":
+        return None
+    # FaceFusion runs as a dedicated session, not a registry adapter.
+    if alias.preferred_runtime == FACEFUSION_RUNTIME:
+        return inference_host(FACEFUSION_RUNTIME)
+    operation = "chat" if alias.alias.modality in {"llm", "vlm"} else None
+    try:
+        resolution = runtime_registry_snapshot().resolve(alias, operation=operation)
+    except RuntimeResolutionError:
+        return None
+    return inference_host(resolution.runtime)
+
+
 def open_webui_status_sse(description: str, *, done: bool) -> str:
     return f"data: {json.dumps({'event': {'type': 'status', 'data': {'description': description, 'done': done}}}, ensure_ascii=False)}\n\n"
 
@@ -8431,12 +8456,14 @@ async def call_open_webui_runtime_stream(
         response_iterator: Any = None
         stream_task: asyncio.Task[StreamingResponse | None] | None = None
         try:
-            yield open_webui_status_sse(
-                "Stopping the previous response before starting your newer message"
-                if previous is not None
-                else "Waiting for the P40 worker",
-                done=False,
-            )
+            host = inference_host(resolution.runtime)
+            worker = f"{host} worker" if host else "Inference worker"
+            if previous is not None:
+                yield open_webui_status_sse(
+                    "Stopping the previous response before starting your newer message", done=False,
+                )
+            waiting = f"Waiting for the {worker}" if host else "Waiting for the inference worker"
+            yield open_webui_status_sse(waiting, done=False)
             stream_task = asyncio.create_task(
                 call_openai_runtime_stream(
                     path,
@@ -8466,7 +8493,7 @@ async def call_open_webui_runtime_stream(
                 yield open_webui_status_sse("Response superseded by your newer message", done=True)
                 yield "data: [DONE]\n\n"
                 return
-            yield open_webui_status_sse("P40 worker acquired", done=True)
+            yield open_webui_status_sse(f"{worker} acquired", done=True)
             response_iterator = response.body_iterator
             async for chunk in response_iterator:
                 yield chunk
@@ -13374,7 +13401,7 @@ async def self_test_httpx_tls_probe(client: httpx.AsyncClient, url: str) -> tupl
     return response.status_code, response.headers
 
 
-SELF_TEST_PUBLIC_HOST_KEYS = ("chat", "control", "media", "comfy", "voice", "models", "api")
+SELF_TEST_PUBLIC_HOST_KEYS = ("chat", "control", "media", "comfy", "voice", "pinokio", "facefusion", "models", "api")
 ARTIFACT_DELIVERY_SELF_TEST_PAYLOAD = b"b1 artifact delivery self-test\n"
 CADDY_CA_DOWNLOAD_FILENAME = "b1-ai-hub-caddy-root.crt"
 CADDY_CA_MAX_BYTES = 1024 * 1024
@@ -13396,6 +13423,8 @@ def self_test_public_host_map() -> dict[str, str]:
         "media": settings.host_media,
         "comfy": settings.host_comfy,
         "voice": settings.host_voice,
+        "pinokio": settings.host_pinokio,
+        "facefusion": settings.host_facefusion,
         "models": settings.host_models,
         "api": settings.host_api,
     }
@@ -13567,11 +13596,12 @@ async def self_test_tls_routing() -> dict[str, Any]:
             except (OSError, ValueError, TimeoutError, ssl.SSLError, httpx.HTTPError, asyncio.TimeoutError) as exc:
                 routes.append({"url": url, "status": "failed", "detail": exc.__class__.__name__})
                 continue
-            header_failures = selftest_policy.gateway_security_header_failures(headers)
+            route_keys = self_test_route_keys(url)
+            header_failures = selftest_policy.gateway_security_header_failures(headers, route_keys=route_keys)
             route_ok = status_code < 400 and not header_failures
             route: dict[str, Any] = {
                 "url": url,
-                "route_keys": self_test_route_keys(url),
+                "route_keys": route_keys,
                 "status": "ok" if route_ok else "failed",
                 "http_status": status_code,
                 "security_headers": "ok" if not header_failures else "failed",
@@ -17106,6 +17136,9 @@ async def list_models(authorization: str | None = Header(default=None)) -> dict[
     catalog = catalog_snapshot()
     def public_model(alias: CatalogAlias) -> dict[str, Any]:
         record = alias.to_openai_model()
+        host = model_inference_host(alias)
+        if host is not None:
+            record["b1_inference_host"] = host
         if alias.manifest is not None and alias.alias.modality == "llm":
             window = alias.manifest.resource_estimate.context_tokens
             supported = settings.context_budget_enabled and (

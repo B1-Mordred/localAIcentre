@@ -98,16 +98,16 @@ class OpenWebUICancelBridgeTests(unittest.IsolatedAsyncioTestCase):
 class OpenWebUITasksPatchTests(unittest.TestCase):
     def test_patch_injects_cancel_bridge_once(self) -> None:
         patcher = load_module("b1_open_webui_tasks_patcher_test", PATCHER_PATH)
-        original = """from open_webui.env import REDIS_KEY_PREFIX
+        original = """from open_webui.env import REDIS_KEY_PREFIX, REDIS_RESPONSE_STREAM_TTL, REDIS_TASK_TTL
 
-async def stop_item_tasks(redis: Redis, item_id: str):
+async def stop_item_runs(redis: Redis, item_id: str):
     \"\"\"
-    Stop all tasks associated with a specific item ID.
+    Stop all runs associated with a specific item ID.
     \"\"\"
     task_ids = []
 """
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "tasks.py"
+            path = Path(tmp) / "runs.py"
             path.write_text(original, encoding="utf-8")
             patcher.patch_tasks(path)
             patcher.patch_tasks(path)

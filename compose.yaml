@@ -152,8 +152,11 @@ services:
     restart: "no"
 
   open-webui:
+    image: b1-ai-hub/open-webui:hostlabels-20261224@sha256:495b1bbd8a1193f5c71dfd334db82ad3c22ea4ce39e4f600599e1146041bafc7
     build:
       context: ./deploy/open-webui
+      additional_contexts:
+        b1_context_common: ./services/control-plane/app
     user: "999:999"
     restart: unless-stopped
     security_opt:
@@ -163,6 +166,7 @@ services:
     environment:
       WEBUI_NAME: B1 AI Hub
       WEBUI_URL: ${B1_OPEN_WEBUI_PUBLIC_URL:-https://ai.b1.germering}
+      CORS_ALLOW_ORIGIN: ${B1_OPEN_WEBUI_PUBLIC_URL:-https://ai.b1.germering}
       B1_OPEN_WEBUI_API_BASE_URL: ${B1_OPEN_WEBUI_API_BASE_URL:-http://control-plane:8000/v1}
       B1_OPEN_WEBUI_API_KEY_FILE: /run/secrets/open_webui_api_key
       B1_OPEN_WEBUI_SECRET_KEY_FILE: /run/secrets/open_webui_secret_key
@@ -174,6 +178,11 @@ services:
       FORWARD_SESSION_INFO_HEADER_CHAT_ID: X-B1-OpenWebUI-Chat-Id
       ENABLE_PERSISTENT_CONFIG: "false"
       ENABLE_OAUTH_PERSISTENT_CONFIG: "false"
+      # Managed settings remain Compose-owned; DB writes alone are ignored.
+      ENABLE_CONTEXT_COMPACTION: ${B1_CONTEXT_BUDGET_ENABLED:-false}
+      CONTEXT_COMPACTION_TOKEN_THRESHOLD: "45000"
+      CONTEXT_COMPACTION_TOKEN_CAP: "48000"
+      CONTEXT_COMPACTION_RETENTION_PERCENTAGE: "40"
       ENABLE_OLLAMA_API: "false"
       OLLAMA_BASE_URL: http://127.0.0.1:9
       OLLAMA_BASE_URLS: http://127.0.0.1:9
@@ -247,6 +256,7 @@ services:
       start_period: 60s
 
   control-plane:
+    image: b1-ai-hub/control-plane:hostlabels-20261224@sha256:ced0100b9042ae03829edd6dddd4b928b4f7fb8e9ff492116c81dc5df9999145
     build:
       context: ./services/control-plane
     <<: *service-defaults

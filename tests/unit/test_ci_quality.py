@@ -333,7 +333,8 @@ class CiQualityGateTests(unittest.TestCase):
             ("b1-ai-hub/voicebox:ci", "deploy/voicebox"),
             ("b1-ai-hub/model-client:ci", "integrations/b1-model-client"),
         ):
-            self.assertIn(f"docker build -t {image} {context}", commands)
+            extra_context = "--build-context b1_context_common=services/control-plane/app " if context == "deploy/open-webui" else ""
+            self.assertIn(f"docker build {extra_context}-t {image} {context}", commands)
             self.assertIn(image, commands)
 
         self.assertIn('"$TRIVY_IMAGE"', commands)
