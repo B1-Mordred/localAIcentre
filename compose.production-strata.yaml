@@ -1,0 +1,66 @@
+services:
+  control-plane:
+    environment:
+      B1_STRATA_URL: http://strata:8000
+      B1_STRATA_TOKEN_FILE: /run/b1-strata/token
+    volumes:
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/strata/private/strata_token:/run/b1-strata/token:ro
+    networks:
+      - strata-private
+
+  strata:
+    image: b1-ai-hub/strata:compact-32k-20261224@sha256:2eda1044b4c246c23261119d86ab53eda5c97729a341c5826bf1b187eaf78d08
+    build:
+      context: ./services/strata
+      additional_contexts:
+        b1_context_common: ./services/control-plane/app
+    init: true
+    restart: unless-stopped
+    user: "999:999"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    stop_grace_period: 35s
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid,nodev
+    pids_limit: 256
+    mem_limit: 20g
+    memswap_limit: 20g
+    cpus: 9.0
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      STRATA_HOME: /tmp/strata
+      STRATA_ENGINE: /opt/strata/engine/strata
+      STRATA_OFFLINE: "1"
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_CACHE_HOME: /tmp/cache
+      XDG_STATE_HOME: /tmp/state
+      XDG_DATA_HOME: /tmp/data
+      CUDA_CACHE_PATH: /tmp/cuda
+      OMP_NUM_THREADS: "5"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/strata/private/strata_token:/run/secrets/strata_token:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/strata/ctl:/opt/strata/control:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/strata/eng:/opt/strata/engine:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/strata/prepared:/prepared:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/models/runtime-views/strata:/srv/b1-ai-hub/models:ro
+    networks: [strata-private]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+networks:
+  strata-private:
+    internal: true

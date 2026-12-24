@@ -1,0 +1,104 @@
+{
+  "id": "b1-qwen4-35b-a3b-strata-compact",
+  "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+  "display_name": "Qwen4 35B-A3B · Strata Compact v3 · 32K",
+  "description": "Text-only local Qwen4 35B-A3B (Compact v3), Strata CUDA. B1: GPU and CPU expert offload, direct PLE reads from NVMe, 32K fixed int8 KV, MTP off, one chat at a time.",
+  "modality": "llm",
+  "operations": [
+    "chat"
+  ],
+  "source": {
+    "type": "huggingface",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata",
+    "revision": "7075570aadec5c33168c9295521d032bc2b83c48"
+  },
+  "files": [
+    {
+      "path": "Qwen4-35B-A3B-Compact-v3.strata",
+      "sha256": "8719b8a8062958b26345759020c6f72317ef1a1acd83df2387ca032cf226cbf7",
+      "size_bytes": 15262613504,
+      "format": "strata"
+    },
+    {
+      "path": "Qwen4-35B-A3B-PLE-Q4.gguf",
+      "sha256": "2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60",
+      "size_bytes": 11520226288,
+      "format": "gguf"
+    },
+    {
+      "path": "Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata",
+      "sha256": "33251c4b0d37c7f1daae070c85d27636310a097a7353f5595f6e9114a4632248",
+      "size_bytes": 375226368,
+      "format": "strata"
+    },
+    {
+      "path": "tokenizer/tokenizer.json",
+      "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+      "size_bytes": 13305274,
+      "format": "json"
+    },
+    {
+      "path": "tokenizer/tokenizer_config.json",
+      "sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+      "size_bytes": 8645,
+      "format": "json"
+    },
+    {
+      "path": "tokenizer/chat_template.jinja",
+      "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+      "size_bytes": 11897,
+      "format": "jinja"
+    },
+    {
+      "path": "tokenizer/generation_config.json",
+      "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
+      "size_bytes": 201,
+      "format": "json"
+    }
+  ],
+  "runtimes": [
+    "strata"
+  ],
+  "preferred_runtime": "strata",
+  "resource_estimate": {
+    "vram_gib": 5,
+    "ram_gib": 19,
+    "disk_gib": 32,
+    "context_tokens": 32768
+  },
+  "license": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata",
+    "redistribution": "inference-only",
+    "attribution": "Qwen Team, Alibaba · Strata Engine Compact v3",
+    "acceptance_required": false
+  },
+  "execution_modes": [
+    "hosted-inference"
+  ],
+  "installation_status": "available",
+  "aliases": [
+    "qwen4-35b-a3b-strata-compact"
+  ],
+  "visibility_roles": [
+    "admin",
+    "operator",
+    "creator",
+    "user",
+    "service"
+  ],
+  "runtime_adapter_versions": {
+    "strata": "b1-runtime-adapter/v1alpha1"
+  },
+  "runtime_smoke": {
+    "schema": "b1-ai-hub-runtime-smoke/v1",
+    "description": "Small chat completion on B1 (only the pinned Compact variant).",
+    "strata": {
+      "request": {
+        "path": "/v1/chat/completions",
+        "method": "POST"
+      },
+      "timeout_seconds": 300
+    }
+  }
+}
