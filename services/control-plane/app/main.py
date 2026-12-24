@@ -3674,6 +3674,8 @@ def runtime_registry_snapshot() -> RuntimeRegistry:
     if runtime_registry is None:
         runtime_registry = build_runtime_registry(
             localai_url=settings.localai_url,
+            bienenelfe_url=settings.bienenelfe_url,
+            bienenelfe_token=settings.bienenelfe_token,
             strata_url=settings.strata_url,
             strata_token=settings.strata_token,
             lan_localai_worker_url=settings.lan_localai_worker_url,
@@ -5209,6 +5211,7 @@ def scheduler_runtime_urls() -> dict[str, str]:
     return {
         "localai": settings.localai_url,
         **({"strata": settings.strata_url} if settings.strata_url else {}),
+        **({"bienenelfe": settings.bienenelfe_url} if settings.bienenelfe_url else {}),
         "lan-localai-worker": settings.lan_localai_worker_url,
         "lan-deepseek-worker": settings.lan_deepseek_worker_url,
         "lan-qwen-worker": settings.lan_qwen_worker_url,
@@ -5234,6 +5237,7 @@ def runtime_control_runner(lease_ttl_seconds: int | None = None) -> GpuJobRunner
         runtime_agent_tls_verify=settings.runtime_agent_tls_verify,
         runtime_control_token=settings.runtime_control_token,
         strata_token=settings.strata_token,
+        bienenelfe_token=settings.bienenelfe_token,
         reserve_vram_gib=settings.gpu_reserve_vram_gib,
         default_idle_timeout_seconds=settings.gpu_default_idle_timeout_seconds,
         runtime_urls=scheduler_runtime_urls(),
@@ -8017,7 +8021,7 @@ def preserve_laguna_tool_loop_reasoning(
 
 def supports_context_budget(resolution: RuntimeResolution) -> bool:
     return settings.context_budget_enabled and (
-        resolution.runtime in {"strata", "lan-deepseek-worker", "lan-qwen-worker"}
+        resolution.runtime in {*gpu_devices.PRIVATE_CHAT_RUNTIMES, "lan-deepseek-worker", "lan-qwen-worker"}
         or resolution.runtime == "lan-localai-worker"
         and resolution.model_id.startswith("b1-poolside-laguna-")
     )
@@ -9000,6 +9004,7 @@ async def startup() -> None:
                 runtime_agent_tls_verify=settings_for_startup.runtime_agent_tls_verify,
                 runtime_control_token=settings_for_startup.runtime_control_token,
                 strata_token=settings_for_startup.strata_token,
+                bienenelfe_token=settings_for_startup.bienenelfe_token,
                 reserve_vram_gib=resource_policy().gpu_reserve_vram_gib,
                 default_idle_timeout_seconds=settings_for_startup.gpu_default_idle_timeout_seconds,
                 runtime_urls=scheduler_runtime_urls(),
@@ -9206,6 +9211,7 @@ async def admin_status(
         "runtimes": {
             "localai": settings.localai_url,
             **({"strata": settings.strata_url} if settings.strata_url else {}),
+            **({"bienenelfe": settings.bienenelfe_url} if settings.bienenelfe_url else {}),
             "comfyui": settings.comfyui_url,
             "voicebox": settings.voicebox_url,
             "audio_cpu": settings.audio_cpu_url,
@@ -13023,7 +13029,7 @@ def runtime_action_status(result: dict[str, Any] | None) -> str:
 async def admin_graceful_runtime_unload(runtime: str) -> dict[str, Any] | None:
     state = await current_runtime_state(runtime)
     if not state or not (state.get("active_model") or state.get("resolved_model_version")):
-        if runtime in {"strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
+        if runtime in {*gpu_devices.PRIVATE_CHAT_RUNTIMES, "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
             return await runtime_control_runner().post_runtime_control(
                 runtime,
                 "unload",
@@ -13086,7 +13092,7 @@ async def admin_runtime_action(
         graceful_result = await admin_graceful_runtime_unload(runtime)
     if action == "unload" and runtime_action_status(graceful_result) == "ok":
         agent_result, agent_error = graceful_result, None
-    elif runtime in {"strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
+    elif runtime in {*gpu_devices.PRIVATE_CHAT_RUNTIMES, "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
         state = await current_runtime_state(runtime) or {}
         control_payload = runtime_control_runner().runtime_unload_payload(
             runtime,
@@ -17192,7 +17198,7 @@ async def list_models(authorization: str | None = Header(default=None)) -> dict[
         if alias.manifest is not None and alias.alias.modality == "llm":
             window = alias.manifest.resource_estimate.context_tokens
             supported = settings.context_budget_enabled and (
-                alias.preferred_runtime in {"strata", "lan-qwen-worker", "lan-deepseek-worker"}
+                alias.preferred_runtime in {*gpu_devices.PRIVATE_CHAT_RUNTIMES, "lan-qwen-worker", "lan-deepseek-worker"}
                 or alias.preferred_runtime == "lan-localai-worker"
                 and alias.manifest.id.startswith("b1-poolside-laguna-")
             )
@@ -17476,6 +17482,12 @@ async def _chat_completions(payload, authorization, agent_conversation, agent_ru
     runtime_payload = inject_deepseek_quality_policy(runtime_payload, payload, resolution)
     runtime_payload = inject_laguna_quality_policy(runtime_payload, payload, resolution)
     runtime_payload = inject_qwen4_effort(runtime_payload, payload, resolution)
+    if resolution.runtime == "bienenelfe" and payload.reasoning_effort:
+        # Keep the native setting through subsequent cleanups in the tool loop.
+        kwargs = runtime_payload.get("chat_template_kwargs") or {}
+        if not isinstance(kwargs, dict):
+            raise HTTPException(status_code=422, detail="chat_template_kwargs must be an object")
+        runtime_payload["chat_template_kwargs"] = {"reasoning_effort": payload.reasoning_effort, **kwargs}
     requested_tools, tool_registry = await requested_b1_model_tools(payload, auth)
     if open_webui_web_tools:
         # OpenWebUI owns the streaming-native continuation for its built-in web

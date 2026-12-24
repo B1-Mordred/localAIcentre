@@ -1,0 +1,68 @@
+{
+  "id": "b1-bienenelfe-1-1-75b-iq2-xs",
+  "version": "6fbbeacdf30f6e7f85ba8c0d9e2bd64c97e5f297",
+  "display_name": "Bienenelfe 1.1 75B · IQ2_XS · 32K",
+  "description": "Aleph Alpha Bienenelfe 1.1 75B on B1 · text chat, tools, 32K, llama.cpp CUDA with CPU expert offload. Low reasoning by default for regular chats.",
+  "modality": "llm",
+  "operations": [
+    "chat"
+  ],
+  "source": {
+    "type": "huggingface",
+    "url": "https://huggingface.co/Aleph-Alpha/Bienenelfe-1.1-GGUF",
+    "revision": "6fbbeacdf30f6e7f85ba8c0d9e2bd64c97e5f297"
+  },
+  "files": [
+    {
+      "path": "Bienenelfe-1.1-IQ2_XS-GSQ-RCO-2.25bpw.gguf",
+      "sha256": "f4dbf61bd12a426e2cd86413187a177b1aad22c2d9f4462b6239e2d8554186b6",
+      "size_bytes": 21336904128,
+      "format": "gguf"
+    }
+  ],
+  "runtimes": [
+    "bienenelfe"
+  ],
+  "preferred_runtime": "bienenelfe",
+  "resource_estimate": {
+    "vram_gib": 4.7,
+    "ram_gib": 22,
+    "disk_gib": 21,
+    "context_tokens": 32768
+  },
+  "license": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/Aleph-Alpha/Bienenelfe-1.1",
+    "redistribution": "inference-only",
+    "attribution": "Aleph Alpha · Bienenelfe 1.1",
+    "acceptance_required": false
+  },
+  "execution_modes": [
+    "hosted-inference"
+  ],
+  "installation_status": "available",
+  "aliases": [
+    "bienenelfe-1-1-75b-32k"
+  ],
+  "visibility_roles": [
+    "admin",
+    "operator",
+    "creator",
+    "user",
+    "service"
+  ],
+  "runtime_adapter_versions": {
+    "bienenelfe": "b1-runtime-adapter/v1alpha1"
+  },
+  "runtime_smoke": {
+    "schema": "b1-ai-hub-runtime-smoke/v1",
+    "description": "Small German text completion on B1.",
+    "bienenelfe": {
+      "request": {
+        "path": "/v1/chat/completions",
+        "method": "POST"
+      },
+      "timeout_seconds": 300
+    }
+  }
+}

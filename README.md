@@ -14,6 +14,7 @@ This repository currently contains the first runnable project slice:
 - FastAPI control plane scaffold with catalog-backed model aliases, job, Model Hub, and ComfyUI compatibility endpoints
 - LocalAI/OpenAI-compatible forwarding for installed chat, vision-language responses, and embedding aliases, gated by a separate lease for each physical GPU (B1 or P40) when the selected runtime requires GPU
 - optional [local Qwen4 35B-A3B Strata Compact](services/strata/README.md) with a private runtime, exact context counting and a single-model measurement procedure
+- optional [local Bienenelfe 1.1 75B](services/bienenelfe/README.md) with a 32K context window and a private bridge for Open WebUI
 - versioned runtime-adapter contract metadata in `/admin/runtimes`, covering capability discovery, scheduler surface, submission/event surface, lifecycle hooks, unload/recovery control, metrics, and external-runtime limits
 - native ComfyUI `POST /prompt` admission through the B1 GPU lease with durable `native_prompt_id` recording, background history tracking, bidirectional `/ws` text/binary bridging, progress parsing, ComfyUI output ingestion into authenticated artifact storage, rejected-prompt idle cleanup, and `recovery_required` handling when native history produces no B1-manageable media output
 - ComfyUI-backed media jobs that submit native prompt payloads or mapped published workflow JSON through the same GPU runner, record `native_prompt_id`, poll native history, ingest `/view` outputs, and release the scheduler lease after completion

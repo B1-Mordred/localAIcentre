@@ -27,7 +27,7 @@ class DeviceSchedulerTests(unittest.IsolatedAsyncioTestCase):
         owners = [devices.LeaseOwner.for_runtime(same, t) for t in ("strata", "lan-qwen-worker")]
         self.assertEqual([database.scheduler_key(deepcopy(o)) for o in owners], ["gpu", "p40-gpu"])
         self.assertEqual([str(o) for o in owners], [same, same])
-        self.assertEqual(set(devices.peers("strata")), {"strata", "comfyui", "localai", "voicebox", "lipsync"})
+        self.assertEqual(set(devices.peers("strata")), {"strata", "bienenelfe", "comfyui", "localai", "voicebox", "lipsync"})
         self.assertEqual(set(devices.peers("lan-p40-media")), executor.LAN_MANAGED_GPU_RUNTIMES)
         self.assertFalse(set(devices.LOCAL_RUNTIMES) & set(devices.REMOTE_RUNTIMES))
         with self.assertRaises(KeyError):
@@ -179,3 +179,30 @@ class DeviceSchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.inference_host("lan-qwen-worker"), "P40")
         runner = executor.GpuJobRunner(Path("/tmp"), runtime_control_token="worker-only")
         self.assertNotIn("strata", runner.configured_gpu_runtimes())
+        self.assertNotIn("bienenelfe", runner.configured_gpu_runtimes())
+
+    async def test_private_bienenelfe_uses_only_b1_and_its_own_token(self):
+        defaults = dict(localai_url="http://localai:8000", comfyui_url="http://comfyui:8000",
+                        voicebox_url="http://voicebox:8000", audio_cpu_url="http://audio-cpu:8000",
+                        allow_external=False, strata_url="http://strata:8000", strata_token="strata-only")
+        self.assertIsNone(build_runtime_registry(**defaults).adapter("bienenelfe"))
+        for url, token in (("http://strata:8000", "bee-only"), ("http://bienenelfe:8000", "")):
+            with self.assertRaises(RuntimeResolutionError):
+                build_runtime_registry(**defaults, bienenelfe_url=url, bienenelfe_token=token)
+        reg = build_runtime_registry(**defaults, bienenelfe_url="http://bienenelfe:8000", bienenelfe_token="bee-only")
+        adapter = reg.adapter("bienenelfe")
+        self.assertEqual(adapter.request_headers(), {"Authorization": "Bearer bee-only"})
+        self.assertEqual(reg.adapter("strata").request_headers(), {"Authorization": "Bearer strata-only"})
+        self.assertNotIn("bee-only", str(adapter.public_dict()))
+        self.assertEqual(adapter.httpx_client_kwargs(), {"trust_env": False})
+        self.assertEqual(adapter.operations, ("chat",))
+        self.assertEqual(adapter.adapter_contract()["surfaces"]["device_group"], devices.B1)
+        self.assertEqual(devices.peers("bienenelfe"), devices.peers("strata"))
+        self.assertEqual(main.inference_host("bienenelfe"), "B1")
+        runner = executor.GpuJobRunner(Path("/tmp"), runtime_control_token="worker-only",
+            runtime_urls={"bienenelfe": "http://strata:8000"}, bienenelfe_token="bee-only")
+        with self.assertRaises(executor.RuntimePreparationError):
+            await runner.post_runtime_control("bienenelfe", "load", {})
+        self.assertIsNone(await runner.remote_runtime_get("bienenelfe", "status"))
+        with self.assertRaises(executor.RuntimePreparationError):
+            runner.assert_runtime_prepared("bienenelfe", "load", {"status": "unsupported"})

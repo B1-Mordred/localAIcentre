@@ -4,7 +4,8 @@ from __future__ import annotations
 B1 = "b1-gpu"
 P40 = "p40-gpu"
 GROUPS = (B1, P40)
-LOCAL_RUNTIMES = ("localai", "comfyui", "voicebox", "lipsync", "strata")
+LOCAL_RUNTIMES = ("localai", "comfyui", "voicebox", "lipsync", "strata", "bienenelfe")
+PRIVATE_CHAT_RUNTIMES = frozenset({"strata", "bienenelfe"})
 REMOTE_RUNTIMES = (
     "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker",
     "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker",

@@ -11,7 +11,7 @@ from urllib.parse import unquote
 from .scheduler import AdmissionDecision, CpuResidencyDecision, ResourceEstimate, ResourcePolicy, classify_cpu_residency, classify_resource_fit
 
 
-RUNTIME_NAMES = {"localai", "strata", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"}
+RUNTIME_NAMES = {"localai", "strata", "bienenelfe", "lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker", "lan-p40-media", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "panel-cpu", "openai-compatible", "generic-http"}
 CPU_ONLY_RUNTIMES = {"audio-cpu", "panel-cpu"}
 MODALITIES = {"llm", "vlm", "embedding", "tts", "stt", "image", "video", "workflow"}
 EXECUTION_MODES = {"hosted-inference", "downloadable", "network-share"}

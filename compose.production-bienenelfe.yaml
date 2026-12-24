@@ -1,0 +1,60 @@
+# Optional private Bienenelfe 1.1 B1 runtime. Apply after the GPU-pair / Strata overlays.
+services:
+  control-plane:
+    image: b1-ai-hub/control-plane:bienenelfe-20261224-32k-1@sha256:d382abc76969995fac9749445c2b200532d1c6211a1eefff2661be9e2d41c880
+    environment:
+      B1_BIENENELFE_URL: http://bienenelfe:8000
+      B1_BIENENELFE_TOKEN_FILE: /run/b1-bienenelfe/token
+    volumes:
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/bienenelfe/private/runtime_token:/run/b1-bienenelfe/token:ro
+    networks: [bienenelfe-private]
+
+  bienenelfe:
+    image: b1-ai-hub/bienenelfe:1.1-20261224-32k-1@sha256:e5e48eb1e5445a7b1fe3899ad50714dce5115dea60d3bf81740a083d7d5dcac4
+    build:
+      context: ./services/bienenelfe
+      additional_contexts:
+        b1_context_common: ./services/control-plane/app
+    init: true
+    restart: unless-stopped
+    user: "999:999"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    stop_grace_period: 35s
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid,nodev
+    pids_limit: 192
+    mem_limit: 22g
+    memswap_limit: 22g
+    cpus: 8.0
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      LD_LIBRARY_PATH: /llama:/runtime:/usr/local/nvidia/lib64
+      XDG_CACHE_HOME: /tmp/cache
+      CUDA_CACHE_PATH: /tmp/cuda
+      OMP_NUM_THREADS: "5"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/bienenelfe/private/runtime_token:/run/secrets/runtime_token:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/bienenelfe/bin:/llama:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/data/bienenelfe/runtime-cuda:/runtime:ro
+      - ${B1_DATA_ROOT:-/srv/b1-ai-hub}/models/runtime-views/bienenelfe:/srv/b1-ai-hub/models:ro
+    networks: [bienenelfe-private]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+networks:
+  bienenelfe-private:
+    internal: true

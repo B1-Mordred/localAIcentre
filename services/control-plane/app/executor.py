@@ -576,6 +576,7 @@ class GpuJobRunner:
         talking_head_lipsync_fallback_renderer: bool = False,
         device_group: str = gpu_devices.B1,
         strata_token: str = "",
+        bienenelfe_token: str = "",
     ) -> None:
         self.artifact_root = artifact_root
         self.interval_seconds = max(1, interval_seconds)
@@ -593,6 +594,7 @@ class GpuJobRunner:
         self.runtime_agent_tls_verify = runtime_agent_tls_verify
         self.runtime_control_token = runtime_control_token.strip()
         self.strata_token = strata_token.strip()
+        self.private_chat_tokens = {"strata": self.strata_token, "bienenelfe": bienenelfe_token.strip()}
         self.reserve_vram_mib = int(max(0.0, reserve_vram_gib) * 1024)
         self.recovery_timeout_seconds = max(1, recovery_timeout_seconds)
         self.default_idle_timeout_seconds = max(0, int(default_idle_timeout_seconds))
@@ -650,7 +652,7 @@ class GpuJobRunner:
             "reason": f"cancelled job {job['id']}; recover {runtime} before releasing the GPU lease",
             "timeout_seconds": self.recovery_timeout_seconds,
         }
-        if runtime == "strata" or runtime in LAN_MANAGED_GPU_RUNTIMES:
+        if runtime in gpu_devices.PRIVATE_CHAT_RUNTIMES or runtime in LAN_MANAGED_GPU_RUNTIMES:
             await self.post_runtime_control(runtime, "cancel", recovery_payload)
             result = await self.post_runtime_control(runtime, "recover", recovery_payload)
         elif self.runtime_agent_url:
@@ -742,7 +744,11 @@ class GpuJobRunner:
         if not runtime_url:
             return None
         headers = {"Accept": "application/json"}
-        token = self.strata_token if runtime == "strata" else self.runtime_control_token
+        token = self.runtime_control_token
+        if runtime in gpu_devices.PRIVATE_CHAT_RUNTIMES:
+            token = self.private_chat_tokens[runtime]
+            if not token or runtime_url != f"http://{runtime}:8000":
+                return None
         if token:
             headers["Authorization"] = f"Bearer {token}"
         try:
@@ -826,7 +832,7 @@ class GpuJobRunner:
                 "reserve_mib": verification.get("reserve_mib"),
             }
             details["graceful_vram_failure"] = self.compact_hook_result(graceful)
-        if runtime == "strata" or runtime in LAN_MANAGED_GPU_RUNTIMES:
+        if runtime in gpu_devices.PRIVATE_CHAT_RUNTIMES or runtime in LAN_MANAGED_GPU_RUNTIMES:
             forced = await self.post_runtime_control(runtime, "recover", self.runtime_unload_payload(runtime, job, state))
             details["recovery_hook"] = self.compact_hook_result(forced)
         elif not self.runtime_agent_url:
@@ -1055,7 +1061,7 @@ class GpuJobRunner:
         return [
             runtime
             for runtime in GPU_RUNTIMES
-            if runtime not in {"lipsync", "strata", *LAN_MANAGED_GPU_RUNTIMES} or runtime in self.runtime_urls
+            if runtime not in {"lipsync", *gpu_devices.PRIVATE_CHAT_RUNTIMES, *LAN_MANAGED_GPU_RUNTIMES} or runtime in self.runtime_urls
         ]
 
     def compact_hook_result(self, result: dict[str, Any] | None) -> dict[str, Any]:
@@ -1098,7 +1104,7 @@ class GpuJobRunner:
 
     def assert_runtime_prepared(self, runtime: str, action: str, result: dict[str, Any] | None) -> None:
         status = self.runtime_hook_status(result)
-        if status in HOOK_OK_STATUSES or (runtime != "strata" and status in HOOK_OPTIONAL_UNAVAILABLE_STATUSES):
+        if status in HOOK_OK_STATUSES or (runtime not in gpu_devices.PRIVATE_CHAT_RUNTIMES and status in HOOK_OPTIONAL_UNAVAILABLE_STATUSES):
             return
         if status in HOOK_FAILURE_STATUSES or status not in HOOK_OK_STATUSES:
             reason = ""
@@ -1282,10 +1288,11 @@ class GpuJobRunner:
             return {"status": "skipped", "reason": "runtime_url_missing", "runtime": runtime, "action": action}
         url = f"{runtime_url}/b1/runtime/{action}"
         headers = {"Accept": "application/json"}
-        if runtime == "strata":
-            if not self.strata_token or runtime_url != "http://strata:8000":
-                raise RuntimePreparationError("missing or invalid private Strata endpoint")
-            headers["Authorization"] = f"Bearer {self.strata_token}"
+        if runtime in gpu_devices.PRIVATE_CHAT_RUNTIMES:
+            token = self.private_chat_tokens[runtime]
+            if not token or runtime_url != f"http://{runtime}:8000":
+                raise RuntimePreparationError(f"missing or invalid private {runtime.capitalize()} endpoint")
+            headers["Authorization"] = f"Bearer {token}"
         elif self.runtime_control_token:
             if runtime == "lipsync":
                 headers["X-B1-Runtime-Token"] = self.runtime_control_token
@@ -1465,7 +1472,7 @@ class GpuJobRunner:
             "reason": f"VRAM used {max(before)} MiB exceeds reserve {self.reserve_vram_mib} MiB before job {job['id']}",
             "timeout_seconds": self.recovery_timeout_seconds,
         }
-        if runtime == "strata" or runtime in LAN_MANAGED_GPU_RUNTIMES:
+        if runtime in gpu_devices.PRIVATE_CHAT_RUNTIMES or runtime in LAN_MANAGED_GPU_RUNTIMES:
             await self.post_runtime_control(runtime, "recover", recovery_payload)
         else:
             await self.runtime_agent_post(f"/v1/runtime-actions/{runtime}/recover", recovery_payload)
