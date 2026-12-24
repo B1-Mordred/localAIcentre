@@ -4,6 +4,33 @@
 
 	@allowed remote_ip {$B1_P40_ALLOWED_REMOTE_IPS}
 	handle @allowed {
+		@pinokio_app path_regexp pinokio_app ^/pinokio/app/([0-9]{4,5})(/.*)$
+		handle @pinokio_app {
+			forward_auth pinokio-worker:8090 {
+				uri /auth
+			}
+			rewrite * {re.pinokio_app.2}
+			reverse_proxy pinokio-worker:42001 {
+				header_up X-B1-Pinokio-App-Port {re.pinokio_app.1}
+				header_up -Authorization
+			}
+		}
+
+		handle_path /pinokio/ui/* {
+			forward_auth pinokio-worker:8090 {
+				uri /auth
+			}
+			reverse_proxy pinokio-worker:42000 {
+				header_up -Authorization
+				header_up Host {http.request.header.X-B1-Public-Host}
+				header_up -X-B1-Public-Host
+			}
+		}
+
+		handle_path /pinokio/* {
+			reverse_proxy pinokio-worker:8090
+		}
+
 		@health path /healthz
 		handle @health {
 			rewrite * /readyz

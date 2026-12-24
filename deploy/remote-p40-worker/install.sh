@@ -46,6 +46,14 @@ if [[ -z "${B1_P40_LOCALAI_BUILD_CONTEXT:-}" ]]; then
   fi
 fi
 
+if [[ -z "${B1_P40_PINOKIO_BUILD_CONTEXT:-}" ]]; then
+  if [[ -d "$SCRIPT_DIR/deploy/pinokio" ]]; then
+    export B1_P40_PINOKIO_BUILD_CONTEXT="./deploy/pinokio"
+  else
+    export B1_P40_PINOKIO_BUILD_CONTEXT="../pinokio"
+  fi
+fi
+
 ROOT="${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}"
 
 log "Checking NVIDIA GPU visibility"
@@ -68,6 +76,13 @@ install -d -m 0755 \
   "$ROOT/data/localai/configuration" \
   "$ROOT/data/localai/backends" \
   "$ROOT/data/localai/data" \
+  "$ROOT/data/pinokio" \
+  "$ROOT/data/pinokio/config" \
+  "$ROOT/data/pinokio/home" \
+  "$ROOT/data/pinokio/user" \
+  "$ROOT/data/pinokio/user/.cache" \
+  "$ROOT/data/pinokio/user/.config" \
+  "$ROOT/data/pinokio/user/.local" \
   "$ROOT/data/caddy" \
   "$ROOT/logs/localai" \
   "$ROOT/secrets"
@@ -80,6 +95,16 @@ chown -R 999:999 \
   "$ROOT/cache/localai" \
   "$ROOT/data/localai" \
   "$ROOT/logs/localai"
+
+chown -R 1000:1000 "$ROOT/data/pinokio"
+chmod 0711 \
+  "$ROOT/data/pinokio" \
+  "$ROOT/data/pinokio/config" \
+  "$ROOT/data/pinokio/home" \
+  "$ROOT/data/pinokio/user" \
+  "$ROOT/data/pinokio/user/.cache" \
+  "$ROOT/data/pinokio/user/.config" \
+  "$ROOT/data/pinokio/user/.local"
 
 TOKEN_FILE="$ROOT/secrets/runtime_control_token"
 if [[ ! -s "$TOKEN_FILE" ]]; then
@@ -109,6 +134,17 @@ log "Validating worker Compose project"
 
 log "Starting B1 P40 worker"
 "${COMPOSE[@]}" up -d --build
+
+if [[ -f "$SCRIPT_DIR/b1-p40-nvml-guard.py" ]]; then
+  log "Installing scheduler-aware P40 NVML guard"
+  install -d -m 0755 /opt/b1-p40-worker/bin
+  install -m 0755 "$SCRIPT_DIR/b1-p40-nvml-guard.py" /opt/b1-p40-worker/bin/b1-p40-nvml-guard
+  install -m 0644 "$SCRIPT_DIR/b1-p40-nvml-guard.service" /etc/systemd/system/b1-p40-nvml-guard.service
+  install -m 0644 "$SCRIPT_DIR/b1-p40-nvml-guard.timer" /etc/systemd/system/b1-p40-nvml-guard.timer
+  systemctl daemon-reload
+  systemctl enable --now b1-p40-nvml-guard.timer
+  systemctl start b1-p40-nvml-guard.service
+fi
 
 log "Worker containers:"
 "${COMPOSE[@]}" ps

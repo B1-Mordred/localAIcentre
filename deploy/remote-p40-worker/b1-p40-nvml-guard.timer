@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodically verify B1 P40 container NVML access
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=10s
+AccuracySec=1s
+RandomizedDelaySec=1s
+Persistent=false
+Unit=b1-p40-nvml-guard.service
+
+[Install]
+WantedBy=timers.target

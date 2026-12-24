@@ -18,6 +18,7 @@ services:
         condition: service_healthy
     networks:
       - worker
+      - pinokio
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -92,7 +93,102 @@ services:
       retries: 12
       start_period: 60s
 
+  pinokio-worker:
+    build:
+      context: ${B1_P40_PINOKIO_BUILD_CONTEXT:-./deploy/pinokio}
+      dockerfile: Dockerfile
+    image: ${B1_P40_PINOKIO_IMAGE:-b1-ai-hub/pinokio-worker:8.2.0-b1-p40-v0.1.2@sha256:824cf39e055c1d1604c896e5d35736d31603aecdb042289fef93113e2dcbab7f}
+    restart: unless-stopped
+    gpus: all
+    read_only: true
+    user: "0:0"
+    mem_limit: 110g
+    memswap_limit: 110g
+    pids_limit: 4096
+    stop_grace_period: 45s
+    environment:
+      B1_RUNTIME_CONTROL_TOKEN_FILE: /run/secrets/runtime_control_token
+      B1_PINOKIO_MAX_LEASE_HORIZON_SECONDS: ${B1_PINOKIO_MAX_LEASE_HORIZON_SECONDS:-300}
+      B1_PINOKIO_START_TIMEOUT_SECONDS: ${B1_PINOKIO_START_TIMEOUT_SECONDS:-300}
+      HTTP_PROXY: http://pinokio-egress:3128
+      HTTPS_PROXY: http://pinokio-egress:3128
+      http_proxy: http://pinokio-egress:3128
+      https_proxy: http://pinokio-egress:3128
+      NO_PROXY: 127.0.0.1,localhost
+      no_proxy: 127.0.0.1,localhost
+      NVIDIA_VISIBLE_DEVICES: ${B1_P40_NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/data/pinokio:/data
+      - ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/secrets/runtime_control_token:/run/secrets/runtime_control_token:ro
+    tmpfs:
+      - /tmp:size=4g,mode=1777
+      - /run:size=64m,mode=755
+    depends_on:
+      pinokio-egress:
+        condition: service_healthy
+    networks:
+      - pinokio
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - KILL
+      - SETGID
+      - SETUID
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/healthz"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    logging:
+      driver: local
+      options:
+        max-size: 20m
+        max-file: "5"
+
+  pinokio-egress:
+    image: ubuntu/squid@sha256:8a3baed477e2c282ab8aa5edad442f69873246964f225c5c2ae8364b6610963c
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - ./deploy/pinokio/squid.conf:/etc/squid/squid.conf:ro
+    tmpfs:
+      - /run:size=16m,mode=755
+      - /tmp:size=64m,mode=1777
+      - /var/log/squid:size=64m,mode=0750,uid=13,gid=13
+      - /var/spool/squid:size=64m,mode=0750,uid=13,gid=13
+    networks:
+      - pinokio
+      - pinokio-egress
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETGID
+      - SETUID
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    logging:
+      driver: local
+      options:
+        max-size: 20m
+        max-file: "5"
+
 networks:
   worker:
+    driver: bridge
+    internal: false
+  pinokio:
+    driver: bridge
+    internal: true
+  pinokio-egress:
     driver: bridge
     internal: false
