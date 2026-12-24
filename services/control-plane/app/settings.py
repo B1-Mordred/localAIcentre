@@ -50,6 +50,8 @@ def _default_self_test_tls_urls(
     host_media: str,
     host_comfy: str,
     host_voice: str,
+    host_pinokio: str,
+    host_facefusion: str,
     host_models: str,
     host_api: str,
 ) -> str:
@@ -59,6 +61,8 @@ def _default_self_test_tls_urls(
         (host_media, "/"),
         (host_comfy, "/healthz"),
         (host_voice, "/healthz"),
+        (host_pinokio, "/healthz"),
+        (host_facefusion, "/healthz"),
         (host_models, "/healthz"),
         (host_api, "/healthz"),
     )
@@ -88,6 +92,14 @@ class Settings:
     lan_p40_media_hostname: str
     lan_p40_media_allowed_cidrs: tuple[str, ...]
     lan_p40_media_tls_ca_file: str
+    lan_pinokio_worker_url: str
+    lan_pinokio_worker_hostname: str
+    lan_pinokio_worker_allowed_cidrs: tuple[str, ...]
+    lan_pinokio_worker_tls_ca_file: str
+    lan_facefusion_worker_url: str
+    lan_facefusion_worker_hostname: str
+    lan_facefusion_worker_allowed_cidrs: tuple[str, ...]
+    lan_facefusion_worker_tls_ca_file: str
     comfyui_url: str
     voicebox_url: str
     lipsync_url: str
@@ -110,6 +122,8 @@ class Settings:
     host_media: str
     host_comfy: str
     host_voice: str
+    host_pinokio: str
+    host_facefusion: str
     host_models: str
     host_api: str
     data_root: str
@@ -141,6 +155,10 @@ class Settings:
     comfyui_prompt_poll_seconds: int
     comfyui_prompt_completion_timeout_seconds: int
     comfyui_prompt_idle_grace_seconds: int
+    pinokio_session_lease_ttl_seconds: int
+    pinokio_session_heartbeat_seconds: int
+    facefusion_session_lease_ttl_seconds: int
+    facefusion_session_heartbeat_seconds: int
     talking_head_lipsync_fallback_renderer: bool
     model_download_runner_enabled: bool
     model_download_runner_interval_seconds: int
@@ -201,6 +219,8 @@ def load_settings() -> Settings:
     host_media = os.getenv("B1_HOST_MEDIA", "media.ai.b1.germering")
     host_comfy = os.getenv("B1_HOST_COMFY", "comfy.ai.b1.germering")
     host_voice = os.getenv("B1_HOST_VOICE", "voice.ai.b1.germering")
+    host_pinokio = os.getenv("B1_HOST_PINOKIO", "pinokio.ai.b1.germering")
+    host_facefusion = os.getenv("B1_HOST_FACEFUSION", "facefusion.ai.b1.germering")
     host_models = os.getenv("B1_HOST_MODELS", "models.ai.b1.germering")
     host_api = os.getenv("B1_HOST_API", "api.ai.b1.germering")
 
@@ -216,6 +236,8 @@ def load_settings() -> Settings:
                 host_media,
                 host_comfy,
                 host_voice,
+                host_pinokio,
+                host_facefusion,
                 host_models,
                 host_api,
             }
@@ -244,6 +266,14 @@ def load_settings() -> Settings:
         lan_p40_media_hostname=os.getenv("B1_LAN_P40_MEDIA_HOSTNAME", ""),
         lan_p40_media_allowed_cidrs=_words("B1_LAN_P40_MEDIA_ALLOWED_CIDRS", ""),
         lan_p40_media_tls_ca_file=os.getenv("B1_LAN_P40_MEDIA_TLS_CA_FILE", ""),
+        lan_pinokio_worker_url=os.getenv("B1_LAN_PINOKIO_WORKER_URL", ""),
+        lan_pinokio_worker_hostname=os.getenv("B1_LAN_PINOKIO_WORKER_HOSTNAME", ""),
+        lan_pinokio_worker_allowed_cidrs=_words("B1_LAN_PINOKIO_WORKER_ALLOWED_CIDRS", ""),
+        lan_pinokio_worker_tls_ca_file=os.getenv("B1_LAN_PINOKIO_WORKER_TLS_CA_FILE", ""),
+        lan_facefusion_worker_url=os.getenv("B1_LAN_FACEFUSION_WORKER_URL", ""),
+        lan_facefusion_worker_hostname=os.getenv("B1_LAN_FACEFUSION_WORKER_HOSTNAME", ""),
+        lan_facefusion_worker_allowed_cidrs=_words("B1_LAN_FACEFUSION_WORKER_ALLOWED_CIDRS", ""),
+        lan_facefusion_worker_tls_ca_file=os.getenv("B1_LAN_FACEFUSION_WORKER_TLS_CA_FILE", ""),
         comfyui_url=os.getenv("COMFYUI_URL", "http://comfyui:8000"),
         voicebox_url=os.getenv("VOICEBOX_URL", "http://voicebox:8000"),
         lipsync_url=os.getenv("LIPSYNC_URL", "http://lipsync:8000"),
@@ -266,6 +296,8 @@ def load_settings() -> Settings:
         host_media=host_media,
         host_comfy=host_comfy,
         host_voice=host_voice,
+        host_pinokio=host_pinokio,
+        host_facefusion=host_facefusion,
         host_models=host_models,
         host_api=host_api,
         data_root=os.getenv("B1_DATA_ROOT", "/srv/b1-ai-hub"),
@@ -297,6 +329,10 @@ def load_settings() -> Settings:
         comfyui_prompt_poll_seconds=_int("B1_COMFY_PROMPT_POLL_SECONDS", 2),
         comfyui_prompt_completion_timeout_seconds=_int("B1_COMFY_PROMPT_COMPLETION_TIMEOUT_SECONDS", 7200),
         comfyui_prompt_idle_grace_seconds=_int("B1_COMFY_PROMPT_IDLE_GRACE_SECONDS", 5),
+        pinokio_session_lease_ttl_seconds=max(30, min(300, _int("B1_PINOKIO_SESSION_LEASE_TTL_SECONDS", 120))),
+        pinokio_session_heartbeat_seconds=max(5, min(60, _int("B1_PINOKIO_SESSION_HEARTBEAT_SECONDS", 20))),
+        facefusion_session_lease_ttl_seconds=max(30, min(300, _int("B1_FACEFUSION_SESSION_LEASE_TTL_SECONDS", 120))),
+        facefusion_session_heartbeat_seconds=max(5, min(60, _int("B1_FACEFUSION_SESSION_HEARTBEAT_SECONDS", 20))),
         talking_head_lipsync_fallback_renderer=_bool("B1_TALKING_HEAD_LIPSYNC_FALLBACK_RENDERER", False),
         model_download_runner_enabled=_bool("B1_MODEL_DOWNLOAD_RUNNER_ENABLED", True),
         model_download_runner_interval_seconds=_int("B1_MODEL_DOWNLOAD_RUNNER_INTERVAL_SECONDS", 2),
@@ -343,6 +379,8 @@ def load_settings() -> Settings:
                 host_media=host_media,
                 host_comfy=host_comfy,
                 host_voice=host_voice,
+                host_pinokio=host_pinokio,
+                host_facefusion=host_facefusion,
                 host_models=host_models,
                 host_api=host_api,
             ),

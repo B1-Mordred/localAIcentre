@@ -357,7 +357,12 @@ class ComposePolicyTests(unittest.TestCase):
         control_block = caddyfile[caddyfile.index("{$B1_HOST_CONTROL"):caddyfile.index("{$B1_HOST_MEDIA")]
         media_block = caddyfile[caddyfile.index("{$B1_HOST_MEDIA"):caddyfile.index("{$B1_HOST_API")]
         for block, app_backend in ((control_block, "control-center:8080"), (media_block, "media-studio:8080")):
-            self.assertIn("/auth/* /admin/* /v1/* /modelhub/* /workflows/* /healthz /openapi.json", block)
+            routes = "/auth/* /admin/* /v1/* /modelhub/* /workflows/*"
+            if app_backend == "media-studio:8080":
+                routes += " /artifacts/*"
+            else:
+                self.assertNotIn("/artifacts/*", block)
+            self.assertIn(f"{routes} /healthz /openapi.json", block)
             self.assertIn("reverse_proxy control-plane:8000", block)
             self.assertIn(f"reverse_proxy {app_backend}", block)
 

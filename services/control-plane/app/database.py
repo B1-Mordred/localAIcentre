@@ -2840,7 +2840,7 @@ async def claim_next_job(
     async with engine.begin() as conn:
         lock_rows = (await conn.execute(select(benchmark_device_locks.c.device_group, benchmark_device_locks.c.campaign_id).where(and_(benchmark_device_locks.c.status == "active", benchmark_device_locks.c.expires_at > now)))).mappings().all()
         locked_groups = {row["device_group"]: row["campaign_id"] for row in lock_rows}
-        runtime_groups = {"localai": "b1-gpu", "comfyui": "b1-gpu", "voicebox": "b1-gpu", "lipsync": "b1-gpu", "lan-localai-worker": "p40-gpu", "lan-deepseek-worker": "p40-gpu", "lan-p40-media": "p40-gpu"}
+        runtime_groups = {"localai": "b1-gpu", "comfyui": "b1-gpu", "voicebox": "b1-gpu", "lipsync": "b1-gpu", "lan-localai-worker": "p40-gpu", "lan-deepseek-worker": "p40-gpu", "lan-p40-media": "p40-gpu", "lan-pinokio-worker": "p40-gpu", "lan-facefusion-worker": "p40-gpu"}
         active_reservations: list[dict[str, Any]] = []
         if respect_runtime_reservations:
             await expire_active_runtime_reservations(conn, now)

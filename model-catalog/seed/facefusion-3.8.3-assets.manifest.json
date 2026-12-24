@@ -1,0 +1,753 @@
+{
+  "id": "facefusion-3.8.3-assets",
+  "version": "3.8.3-435521dca8f98dee15fe67abadea6fc4a579f095-lite-standard-liveportrait-v1",
+  "display_name": "FaceFusion 3.8.3 Standard Workflow Assets",
+  "description": "Immutable B1-managed FaceFusion standard workflow assets plus all six LivePortrait dependencies for Expression Restorer and Face Editor on the scheduler-controlled Tesla P40. Celebrity-specific Deep Swapper DFM files are deliberately excluded.",
+  "modality": "workflow",
+  "operations": [
+    "workflow"
+  ],
+  "source": {
+    "type": "catalog",
+    "url": "https://github.com/facefusion/facefusion",
+    "revision": "435521dca8f98dee15fe67abadea6fc4a579f095"
+  },
+  "files": [
+    {
+      "path": "models/2dfan4.hash",
+      "sha256": "e6a6ef99b10b9fdb790c790879ca201f7afbe52560e4379248922324a9d503e8",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/2dfan4.onnx",
+      "sha256": "678c6fa539d52335a31c980feefdf4a6e02d781d83dce00af8a894f114557285",
+      "size_bytes": 97904803,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/arcface_w600k_r50.hash",
+      "sha256": "e3a6d709939a81fe09e71c7d36f96d54a0deede904e31a38c191a1904e808371",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/arcface_w600k_r50.onnx",
+      "sha256": "f1f79dc3b0b79a69f94799af1fffebff09fbd78fd96a275fd8f0cbbea23270d1",
+      "size_bytes": 174388474,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/ben_2.hash",
+      "sha256": "fbd2c0e8fbf358b639eb4f8f6c1e9984fb67a3bcbd12913aa35c63fd9c15c527",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/ben_2.onnx",
+      "sha256": "d0369409bddd89480db65f7f4f59151244fe30ac4d35e5574027fc94d5fa890b",
+      "size_bytes": 222932047,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/birefnet_general.hash",
+      "sha256": "dc9049b7d539dbf79f7bde5ef201b6a82ab8bc30868d81fa124e0754bea13583",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/birefnet_general.onnx",
+      "sha256": "95d42806da86bc846560e9b1e97bc9cb76790749e30673e71fe6238a521062ea",
+      "size_bytes": 972666874,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/birefnet_portrait.hash",
+      "sha256": "a74bb33d0e7be799a2e662d60ee8b1eaff8c4df3978d780ddb08dd963a42f10b",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/birefnet_portrait.onnx",
+      "sha256": "ae9740c4d8ebaf7e22e6cdcc153502c87c97b0f0195be0543b3039a4350f957b",
+      "size_bytes": 972666874,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/bisenet_resnet_18.hash",
+      "sha256": "494ee5ac970c037ce47bd22ce63d47c4e947196b173627e57a90f8493e883956",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/bisenet_resnet_18.onnx",
+      "sha256": "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9",
+      "size_bytes": 53205356,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/bisenet_resnet_34.hash",
+      "sha256": "bfca5e43ca55110701ab691d864cacfddccad324dc42043aea8c001a949ce1f8",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/bisenet_resnet_34.onnx",
+      "sha256": "4a0b8c958a3c938913bd06a8365dbb3c8761afba6ecbf0d14b3b1f77eb230c96",
+      "size_bytes": 93632546,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/corridor_key_1024.hash",
+      "sha256": "cde60735b03ea3247ca507ce2c18f0e37362dde24c1583ff54c70fb9e6e3bce4",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/corridor_key_1024.onnx",
+      "sha256": "a9e2200429d69319a66b385579a6c35afb988793ddad30a1e92a30dc45f68b17",
+      "size_bytes": 310989671,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/corridor_key_2048.hash",
+      "sha256": "517eedd1b2928c26536405d582521a7b44022612ae2bb152f218540b19ef2e23",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/corridor_key_2048.onnx",
+      "sha256": "4956b5856d3bac611e1e1d45645bd97b799a89f357f68e360f91e6ae7e90f3f8",
+      "size_bytes": 399070055,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/fairface.hash",
+      "sha256": "e232c933114a6c9ce446195e4a96bf1c3327dd31c13165849cd00f9f19a2ea62",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/fairface.onnx",
+      "sha256": "b176b1e4b0739496e7943af7ba4ff306271fecf837bca5ec5d9a48201959db37",
+      "size_bytes": 85170772,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/fan_68_5.hash",
+      "sha256": "092d902410959b3ce01294d7c1ad157f1c602e3918238117e7ef87157be9534e",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/fan_68_5.onnx",
+      "sha256": "ea05f7d9d014ae1d9cdc6e9c72643d8f00d198b5db3fdd384148ddff499a613e",
+      "size_bytes": 944321,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/fran.hash",
+      "sha256": "b678b8ed83c2274d03faac61127593b9834a59a457035f3b343c479e7f4244a9",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/fran.onnx",
+      "sha256": "725bb979bda169e0469de31d35ded1f6fcca3413440564d375c92c863570933b",
+      "size_bytes": 130785959,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/hyperswap_1a_256.hash",
+      "sha256": "70b33d0a9d6044847d9b29f9d08ce7afc140a2cada5b4b5f532bbd6440ba48c1",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/hyperswap_1a_256.onnx",
+      "sha256": "c0e98a8a03a238f461ed3d2570e426b49f46745ee400854a60dceeb70c246add",
+      "size_bytes": 402742682,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/isnet_general.hash",
+      "sha256": "08a07b0cfea8342c77fcf081ef6d34e4a8d9d942ae2a4e0f89d0280ca97d3c1a",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/isnet_general.onnx",
+      "sha256": "8cbb4b9b7f44d99b39d21752daf7164228058cd96d678ab254023c576155ed97",
+      "size_bytes": 178682734,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/kim_vocal_1.hash",
+      "sha256": "9a7881bce7408def5a411de9aef9d8c3e791e9c4483abafb0d33b1b7c618fec5",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/kim_vocal_1.onnx",
+      "sha256": "2ef3ea24ee3696e012da2f582af3fa02309ee0e05c84b40da2d6726ee6adc7e0",
+      "size_bytes": 66766794,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/kim_vocal_2.hash",
+      "sha256": "fcd81ca30adf430b697fe58d60183031173c8ab0ca82efef308d652b1afb4197",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/kim_vocal_2.onnx",
+      "sha256": "fbde1fd7d35a6b1785add2225ce03255a01ccef6c8a5fb7b2ccd4e0c1e9097f7",
+      "size_bytes": 66766794,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/modnet.hash",
+      "sha256": "2bc0b421a87f47b6e96f1d6274e0963523cd821cf9dd4df551a2f1361df91f49",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/modnet.onnx",
+      "sha256": "a9edce4b47653992aacd1bee48126e65a415ed54e2ecbe51bdca25a8cab0c0d3",
+      "size_bytes": 25901946,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/nsfw_1.hash",
+      "sha256": "48c61a15ffcda1ae9e6d4c790224072c8e5648d4ba2f767cf4cfe0be7e282853",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/nsfw_1.onnx",
+      "sha256": "3debfd72763bc931dd308f57d1e9299ae13bb309d14ddbdc17ce8f1fd42f96af",
+      "size_bytes": 80414194,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/nsfw_2.hash",
+      "sha256": "64cbc0c1a4d72e181fae364281b6d2130be3b87d5784909c5a29adf436f09a01",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/nsfw_2.onnx",
+      "sha256": "5aae1806ce44e3c27fab0a7d44eed581dd25ca71a4387ff809a191c98239c1be",
+      "size_bytes": 22489928,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/nsfw_3.hash",
+      "sha256": "b15c591d8177511959174a0c6761827e3bf9c0aa1d63aaa79645d9fc9a4e774b",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/nsfw_3.onnx",
+      "sha256": "778139fb930240ac39812a1480295bfc5dc2cec8a8e46ee6b453481d600c0fa2",
+      "size_bytes": 358188033,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/ormbg.hash",
+      "sha256": "54150086dd2f7c50ce410283eba08bd8a4a7e27348bbe82267b6e001f265ae55",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/ormbg.onnx",
+      "sha256": "f888155f3a1fb6ce827a5dbde240f8f8494bd177aeb8e204a5ef408c846dcbaa",
+      "size_bytes": 176220207,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/peppa_wutz.hash",
+      "sha256": "d3193b9040679dda7639baf092fb1f197d4aec78c7684e4eb7bf851db7db2f02",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/peppa_wutz.onnx",
+      "sha256": "ff2de0fa5ceb8aad8c8d037ba2fab8afe90ace34626f3268aae5a56965015776",
+      "size_bytes": 13753559,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/retinaface_10g.hash",
+      "sha256": "129f8051d55b0fa25fd34d79ed6616b03d3943fdeed3f57e11064178cb49ccb8",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/retinaface_10g.onnx",
+      "sha256": "808399c3d0b40ed340634ed590ae564a7caa09e5659916923a95d4470b54ff5a",
+      "size_bytes": 16926877,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/rmbg_1.4.hash",
+      "sha256": "bab4a02633e22d3bb87e8e4448d65c7eab0b8c1303f2cf63c9a4e627cc029703",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/rmbg_1.4.onnx",
+      "sha256": "3f0003110220c4f6d3373022d1e20861f42ed521fa394960ec64f118660c8ba2",
+      "size_bytes": 176206619,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/rmbg_2.0.hash",
+      "sha256": "a08ea9d2e17c943b248597691be52a3f2a370e73d4c06aa138aaeb2e7acfbca0",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/rmbg_2.0.onnx",
+      "sha256": "d48c6ea9f8b0dee1e9324842f3580c958dbb2905fb291be802141e2e84e42577",
+      "size_bytes": 1024331390,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/scrfd_2.5g.hash",
+      "sha256": "7f2c1e82056b99590e751f06e7f54ee0535d4a0e8717bab08eaf7babddc546ea",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/scrfd_2.5g.onnx",
+      "sha256": "2c07342347cef21a619c49dd5664fb8c09570ae9eda5bff3e385c11eafc45ada",
+      "size_bytes": 3295067,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/silueta.hash",
+      "sha256": "561ccef6094211d888960f40cf71908aba5584484abd990386b5c1e028ad5524",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/silueta.onnx",
+      "sha256": "daefd37ae09f8650c8f31d687c9194f18b546c4645f4d01c33f62e53599f7f8e",
+      "size_bytes": 44214127,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/styleganex_age.hash",
+      "sha256": "7b2dc80aa5ed99bf6519f46ef1fd4f329995929169dcf86e84eb0da0de10feaa",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/styleganex_age.onnx",
+      "sha256": "212cdf55a9b66c382016119f7d642a227ca16c833348dd78d1e129ae5cf9ec7c",
+      "size_bytes": 1340360455,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2net_cloth.hash",
+      "sha256": "8937815bab8fb196c32b81a9a3406f1dc854dbdbc1610d0c3886a255c204831a",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2net_cloth.onnx",
+      "sha256": "87b3a5fb7d1db2fafd06dc8b979f46cdbd4c2ae6fae9d54625ab16d117db9198",
+      "size_bytes": 176237255,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2net_general.hash",
+      "sha256": "6a8dd62f98e9a45e63d6e094465d76ef0a4dbbb1c0e2fc00609369364eed410f",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2net_general.onnx",
+      "sha256": "22412af795d6e255427da16829b65c2081353320d848ed0b7f77d41f4e35e8db",
+      "size_bytes": 176026651,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2net_human.hash",
+      "sha256": "8192bd21bddea07d441f66c21bb12c8b95d58a711c0d703772d26fcf097f1ac1",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2net_human.onnx",
+      "sha256": "690f5c1a195d32d07bd8af2bb81f1feb843c906daa7285cc5cfd485a5ed01174",
+      "size_bytes": 176026651,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2netp.hash",
+      "sha256": "89c45586bd1e51199e445618d1eeb6cad15e15d24e73e266191c7fd905d09f13",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/u2netp.onnx",
+      "sha256": "d6963e54bccd16d0fa6e409f3b27a20114315d6cdc2a594dae238db425cba9ac",
+      "size_bytes": 4603750,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/uvr_mdxnet.hash",
+      "sha256": "7fd2b0ea3713cbef1c0ca87a256c1695503ab714815d5c5f5e6378d52242b289",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/uvr_mdxnet.onnx",
+      "sha256": "54f4a15376f6ed4fa1381d6fa5d13dff02d8cab95706f22790bf7ca0e1ea938f",
+      "size_bytes": 66766794,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/xseg_1.hash",
+      "sha256": "da3648ccecaa79f3be5ca0e1c3713f775504dd5c5dff716c095925132c02b08e",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/xseg_1.onnx",
+      "sha256": "c4d1498b8a03b5fe2a3a5d2ef2a0402ab03bd51edaf5b2d8d5fb764702a97dd3",
+      "size_bytes": 70324286,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/xseg_2.hash",
+      "sha256": "f29ba2e7b7566adc39bb6077582d084e48f9938b0a94d07bc0cd835b05cccb40",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/xseg_2.onnx",
+      "sha256": "cd9a0879eaf43841d765472cf1f8c330dbf9dcb03da0eace93e95f3bcc399042",
+      "size_bytes": 70324286,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/xseg_3.hash",
+      "sha256": "e80c6246340615f895d8ab01d51255d358b55870f2870cb54718a0f1a5cf620f",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/xseg_3.onnx",
+      "sha256": "48ccd7e8541e159a5a754ec9e62df2f12065f7df8f9af842c1750342c6533559",
+      "size_bytes": 70327709,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/yoloface_8n.hash",
+      "sha256": "7a4bd7e1a8cd938db2234dba41d4a8b7719bedbf7496d35510927cbd4b71683f",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/yoloface_8n.onnx",
+      "sha256": "821cdbb1e65fbbabdde7dd0933f754797a343e56fd962729c61ffcefcd135929",
+      "size_bytes": 12659761,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/yunet_2023_mar.hash",
+      "sha256": "6166b6549b2c923af4eefc9107577ede58de24f50c94d0a2ff28433787feff0d",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/yunet_2023_mar.onnx",
+      "sha256": "490d79bc15c0e958d91c999c566c6a338b310ead96e0274dd004e59dd6abecb9",
+      "size_bytes": 232475,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_eye_retargeter.hash",
+      "sha256": "6182f8c020c1394e5b0f2e6fd6ff61a342e723394247b2b8cc6a562a89d427ae",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_eye_retargeter.onnx",
+      "sha256": "13cf8b06f0a314e6e65b4a47fea5ce270edb79cd54359c4d273f2c139820276b",
+      "size_bytes": 581421,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_feature_extractor.hash",
+      "sha256": "37ab918410242178916a2c6b94437fb37b7726875b9fed90a9de6fdd39bd5e42",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_feature_extractor.onnx",
+      "sha256": "980d26afc9af6d1b6c946329df08b89a4a8582c9bb668d9475f5254e69434d15",
+      "size_bytes": 3354251,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_generator.hash",
+      "sha256": "087b575722068e7f92c268e16d3754d0489c60d49ae74272ffac95b41f632e51",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_generator.onnx",
+      "sha256": "db9274114fed504226c5921fc736b9558505e68682e7448631aea7b62cb3048a",
+      "size_bytes": 222263347,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_lip_retargeter.hash",
+      "sha256": "d98af0bc2b8e0911c4f45809a28543db33168f0c3dd580b98ac9206de246e319",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_lip_retargeter.onnx",
+      "sha256": "0f5b76344d0bfbb44c8a0b1ec57a4a7c36fd38db530338777a48c4a33a02d71f",
+      "size_bytes": 151022,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_motion_extractor.hash",
+      "sha256": "cc2c9af661bf2ffea3b4080ca8ab38e49326903849a85e7c3e7df8f0aba2f457",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_motion_extractor.onnx",
+      "sha256": "ef4a00ff50d5d864994eeecb226dc3b298e62afacec8fa4fc8b912835ec4b0ab",
+      "size_bytes": 112636642,
+      "format": "onnx",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_stitcher.hash",
+      "sha256": "128e7411a1400ec79a258b20d935c2fa74e9488bc5942ad78a76fca1ecce56a7",
+      "size_bytes": 8,
+      "format": "hash",
+      "quantization": "none"
+    },
+    {
+      "path": "models/live_portrait_stitcher.onnx",
+      "sha256": "c6683427edf3e0c3a86e61b1dea1e6dad56c557f5e711fec93966cfb34fd5f87",
+      "size_bytes": 193259,
+      "format": "onnx",
+      "quantization": "none"
+    }
+  ],
+  "runtimes": [
+    "lan-facefusion-worker"
+  ],
+  "preferred_runtime": "lan-facefusion-worker",
+  "resource_estimate": {
+    "vram_gib": 8.0,
+    "ram_gib": 16.0,
+    "disk_gib": 8.07859848253429
+  },
+  "license": {
+    "name": "OpenRAIL-S application; bundled model-specific licences and usage restrictions apply",
+    "url": "https://github.com/facefusion/facefusion/blob/435521dca8f98dee15fe67abadea6fc4a579f095/LICENSE.md",
+    "redistribution": "inference-only",
+    "attribution": "FaceFusion and the upstream model vendors recorded in the pinned FaceFusion model definitions.",
+    "acceptance_required": true
+  },
+  "execution_modes": [
+    "hosted-inference"
+  ],
+  "installation_status": "installed",
+  "aliases": [
+    "facefusion"
+  ],
+  "visibility_roles": [
+    "admin"
+  ],
+  "permissions": {
+    "visible_to": [
+      "admin"
+    ],
+    "installable_by": [
+      "admin"
+    ],
+    "downloadable_by": [],
+    "inference_roles": [
+      "admin"
+    ]
+  },
+  "runtime_adapter_versions": {
+    "lan-facefusion-worker": "b1-facefusion-supervisor/v0.1.1+facefusion-3.8.3"
+  },
+  "measurements": {
+    "schema": "b1-ai-hub-model-measurements/v1",
+    "updated_at": "2026-09-13T14:01:06.277538+00:00",
+    "source": "Pinned upstream metadata, B1 asset attestation, and an authenticated B1-managed CUDA image workflow.",
+    "original_resource_estimate": {
+      "vram_gib": 8.0,
+      "ram_gib": 16.0,
+      "disk_gib": 7.762712500989437
+    },
+    "latest_resource_estimate": {
+      "vram_gib": 8.0,
+      "ram_gib": 16.0,
+      "disk_gib": 8.07859848253429
+    },
+    "runs": [
+      {
+        "id": "facefusion-liveportrait-attestation-20260913",
+        "type": "catalog-metadata",
+        "status": "ok",
+        "runtime": "lan-facefusion-worker",
+        "peak_vram_mib": 0,
+        "model_alias": "facefusion",
+        "resolved_model_version": "facefusion@3.8.3-liveportrait-v1",
+        "hook": {
+          "asset_count": 88,
+          "total_size_bytes": 8674329070,
+          "added_file_count": 12,
+          "added_size_bytes": 339179990,
+          "repository": "facefusion/models-3.0.0",
+          "revision": "728b9659bd9691bf32cbf7f61af478d94b7ba81e",
+          "license": "MIT (KwaiVGI LivePortrait, pinned FaceFusion metadata)",
+          "verification": "upstream LFS SHA-256, byte size, SHA-256 of hash sidecars, native CRC32",
+          "asset_version": "facefusion-3.8.3-liveportrait-v1"
+        }
+      },
+      {
+        "id": "facefusion-asset-attestation-20260912",
+        "type": "catalog-metadata",
+        "status": "ok",
+        "runtime": "lan-facefusion-worker",
+      "model_alias": "facefusion",
+      "peak_vram_mib": 0,
+      "resolved_model_version": "facefusion@3.8.3",
+        "hook": {
+          "asset_count": 76,
+          "total_size_bytes": 8335149080,
+          "download_scope": "lite-standard",
+          "deep_swapper_dfm": "excluded"
+        }
+      },
+      {
+        "id": "facefusion-cuda-image-20260912",
+        "type": "authenticated-workflow-smoke",
+        "status": "ok",
+        "runtime": "lan-facefusion-worker",
+        "model_alias": "facefusion",
+        "resolved_model_version": "facefusion@3.8.3",
+        "started_at": "2026-09-12T17:22:13+00:00",
+        "completed_at": "2026-09-12T17:22:21+00:00",
+        "duration_ms": 8000,
+        "run_time_ms": 8000,
+        "peak_vram_mib": 3551,
+        "hook": {
+          "execution_provider": "cuda",
+          "processor": "face_swapper",
+          "model": "hyperswap_1a_256",
+          "output_width": 426,
+          "output_height": 226,
+          "output_sha256": "a5243cfa59717ba171ad7c8350bca16b4b33f914512122c75eaa862adf79e501",
+          "maximum_observed_temperature_c": 33,
+          "maximum_observed_power_draw_w_floor": 50,
+          "power_limit_w": 125
+        }
+      }
+    ]
+  },
+  "deprecation": {
+    "status": "active"
+  }
+}

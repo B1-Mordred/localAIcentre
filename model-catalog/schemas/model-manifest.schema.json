@@ -115,7 +115,7 @@
     },
     "runtimes": {
       "type": "array",
-      "items": { "type": "string", "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+      "items": { "type": "string", "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
       "minItems": 1,
       "uniqueItems": true
     },
@@ -216,7 +216,7 @@
     },
     "runtime_adapter_versions": {
       "type": "object",
-      "propertyNames": { "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+      "propertyNames": { "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
       "additionalProperties": { "type": "string", "minLength": 1 }
     },
     "companion_files": {
@@ -257,6 +257,7 @@
         "localai": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-localai-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "lan-deepseek-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
+        "lan-facefusion-worker": { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
         "comfyui": {
           "allOf": [
             { "$ref": "#/$defs/runtimeSmokeRuntimeConfig" },
@@ -272,6 +273,7 @@
         { "required": ["localai"] },
         { "required": ["lan-localai-worker"] },
         { "required": ["lan-deepseek-worker"] },
+        { "required": ["lan-facefusion-worker"] },
         { "required": ["comfyui"] },
         { "required": ["voicebox"] },
         { "required": ["audio-cpu"] },
@@ -331,7 +333,7 @@
               "id": { "type": "string", "minLength": 1 },
               "type": { "type": "string", "minLength": 1 },
               "status": { "type": "string", "enum": ["ok", "warning", "failed", "skipped", "unconfirmed"] },
-              "runtime": { "type": "string", "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
+              "runtime": { "type": "string", "enum": ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-facefusion-worker", "comfyui", "voicebox", "audio-cpu", "openai-compatible", "generic-http"] },
               "model_alias": { "type": "string", "minLength": 1 },
               "resolved_model_version": { "type": "string", "minLength": 1 },
               "started_at": { "type": "string", "format": "date-time" },

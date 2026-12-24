@@ -27,7 +27,7 @@ import anyio
 import httpx
 import redis.asyncio as redis
 from sqlalchemy.exc import IntegrityError
-from fastapi import Body, FastAPI, Header, HTTPException, Path as ApiPath, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path as ApiPath, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -60,7 +60,7 @@ from . import selftest as selftest_policy
 from . import update_policy
 from . import voice_profiles as voice_profile_policy
 from . import voicebox_samples
-from .adapters import RuntimeAdapter, RuntimeRegistry, RuntimeResolution, RuntimeResolutionError, build_runtime_registry, validate_external_runtime_base_url
+from .adapters import RuntimeAdapter, RuntimeRegistry, RuntimeResolution, RuntimeResolutionError, build_runtime_registry, validate_external_runtime_base_url, validate_lan_runtime_base_url
 from .auth import (
     AuthContext,
     Role,
@@ -147,6 +147,10 @@ AGENT_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$")
 OPENAI_SSE_DONE_EVENT = re.compile(br"(?:^|\r?\n)data:[ \t]*\[DONE\][ \t]*(?:\r?\n|$)")
 OPENAI_SSE_DONE_TAIL_BYTES = 64
 open_webui_streams: dict[str, OpenWebUIStreamState] = {}
+pinokio_runtime_heartbeat_last: dict[str, float] = {}
+pinokio_runtime_heartbeat_lock = asyncio.Lock()
+facefusion_runtime_heartbeat_last: dict[str, float] = {}
+facefusion_runtime_heartbeat_lock = asyncio.Lock()
 OPEN_WEBUI_SCOPES = ["models:read", "inference:write", "jobs:read", "jobs:write", "workflows:read"]
 COMFYUI_OUTPUT_KEYS = {
     "images": "image",
@@ -1213,6 +1217,10 @@ async def csrf_failure_response(request: Request) -> Response | None:
     session = await database.get_browser_session_by_hash(hash_session_token(session_token))
     if session is None:
         return JSONResponse(status_code=403, content={"detail": "invalid browser session"})
+    if pinokio_same_origin_mutation(request):
+        return None
+    if facefusion_same_origin_mutation(request):
+        return None
     provided = request.headers.get("X-B1-CSRF", "")
     expected = session["csrf_token"]
     if not provided or not hmac.compare_digest(provided, expected):
@@ -2056,16 +2064,29 @@ async def bridge_runtime_websocket(
     path: str,
     log_name: str,
     text_event_handler: Any | None = None,
+    extra_headers: dict[str, str] | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+    heartbeat_handler: Callable[[], Awaitable[bool]] | None = None,
+    heartbeat_seconds: float = 20.0,
 ) -> None:
     upstream_url = websocket_runtime_url(base_url, path, websocket.url.query)
     upstream_headers = websocket_forward_headers(websocket)
+    if extra_headers:
+        upstream_headers.update(extra_headers)
 
     async def close_browser(code: int) -> None:
         with suppress(RuntimeError, WebSocketDisconnect):
             await websocket.close(code=code)
 
     try:
-        async with websocket_connect(upstream_url, additional_headers=upstream_headers, max_size=None, open_timeout=10.0) as upstream:
+        connect_kwargs: dict[str, Any] = {
+            "additional_headers": upstream_headers,
+            "max_size": None,
+            "open_timeout": 10.0,
+        }
+        if ssl_context is not None:
+            connect_kwargs["ssl"] = ssl_context
+        async with websocket_connect(upstream_url, **connect_kwargs) as upstream:
             await websocket.accept()
             log_event(f"{log_name}_ws_connected", upstream_url=upstream_url)
 
@@ -2102,10 +2123,22 @@ async def bridge_runtime_websocket(
                 finally:
                     await close_browser(1000)
 
+            async def maintain_lease() -> None:
+                if heartbeat_handler is None:
+                    await asyncio.Future()
+                while True:
+                    await asyncio.sleep(max(5.0, heartbeat_seconds))
+                    if not await heartbeat_handler():
+                        await upstream.close(code=1012)
+                        await close_browser(1012)
+                        return
+
             tasks = {
                 asyncio.create_task(browser_to_runtime(), name=f"b1-{log_name}-ws-browser-to-runtime"),
                 asyncio.create_task(runtime_to_browser(), name=f"b1-{log_name}-ws-runtime-to-browser"),
             }
+            if heartbeat_handler is not None:
+                tasks.add(asyncio.create_task(maintain_lease(), name=f"b1-{log_name}-ws-lease-heartbeat"))
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
@@ -2137,6 +2170,1023 @@ async def bridge_voicebox_websocket(websocket: WebSocket, path: str) -> None:
         path=path,
         log_name="voicebox",
     )
+
+
+PINOKIO_RUNTIME = "lan-pinokio-worker"
+PINOKIO_MODEL_ID = "pinokio"
+PINOKIO_MODEL_VERSION = "8.2.0"
+PINOKIO_RESOLVED_VERSION = f"{PINOKIO_MODEL_ID}@{PINOKIO_MODEL_VERSION}"
+PINOKIO_APP_SESSION_COOKIE_NAME = "b1_pinokio_app_session"
+PINOKIO_RESERVED_APP_PORTS = frozenset({3128, 8090, 42000, 42001})
+
+
+def pinokio_same_origin_mutation(request: Request) -> bool:
+    """Use a strict Origin check as CSRF protection for the unmodified Pinokio UI.
+
+    Pinokiod does not know B1's per-session CSRF token, so its browser-side
+    mutation requests cannot add X-B1-CSRF.  This alternative is deliberately
+    limited to Caddy-stamped Pinokio virtual hosts and an exact HTTPS origin;
+    the caller must still have a valid B1 browser session and administrator
+    authorization is enforced by the compatibility proxy route.
+    """
+
+    compatibility = request.headers.get("X-B1-Compatibility", "").strip().lower()
+    if compatibility not in {"pinokio-native", "pinokio-app"}:
+        return False
+    host_header = request.headers.get("host", "").strip()
+    origin_header = request.headers.get("origin", "").strip()
+    if not host_header:
+        return False
+    try:
+        request_origin = normalize_cors_origin(f"https://{host_header}")
+        hostname = urlsplit(request_origin).hostname
+    except ValueError:
+        return False
+    public_host = settings.host_pinokio.strip().lower().rstrip(".")
+    if compatibility == "pinokio-native":
+        expected_host = hostname == public_host
+    else:
+        expected_host = pinokio_app_port_from_hostname(hostname) is not None
+    if not expected_host:
+        return False
+    if origin_header:
+        try:
+            return normalize_cors_origin(origin_header) == request_origin
+        except ValueError:
+            return False
+
+    # Chromium does not attach Origin to every same-origin request made by the
+    # native Pinokio UI.  Its fetch metadata plus an exact HTTPS Referer still
+    # gives us a strict, browser-enforced same-origin signal.  Never use this
+    # fallback when Origin was present but invalid.
+    if request.headers.get("sec-fetch-site", "").strip().lower() != "same-origin":
+        return False
+    referer_header = request.headers.get("referer", "").strip()
+    if not referer_header:
+        return False
+    try:
+        referer = urlsplit(referer_header)
+        referer_origin = normalize_cors_origin(f"{referer.scheme}://{referer.netloc}")
+    except ValueError:
+        return False
+    return referer_origin == request_origin
+
+
+def validated_pinokio_app_port(value: Any) -> int | None:
+    text = str(value) if isinstance(value, (str, int)) else ""
+    if not re.fullmatch(r"[0-9]{4,5}", text):
+        return None
+    port = int(text)
+    if port < 1024 or port > 65535 or port in PINOKIO_RESERVED_APP_PORTS:
+        return None
+    return port
+
+
+def pinokio_app_port_from_hostname(hostname: str | None) -> int | None:
+    public_host = settings.host_pinokio.strip().lower().rstrip(".")
+    candidate = (hostname or "").strip().lower().rstrip(".")
+    match = re.fullmatch(rf"p-([0-9]{{4,5}})\.{re.escape(public_host)}", candidate)
+    return validated_pinokio_app_port(match.group(1)) if match else None
+
+
+def pinokio_app_public_url(port: int) -> str:
+    return f"https://p-{port}.{settings.host_pinokio.strip().lower().rstrip('.')}"
+
+
+def pinokio_process_port(entry: dict[str, Any]) -> int | None:
+    direct = validated_pinokio_app_port(entry.get("port"))
+    if direct is not None:
+        return direct
+    candidates: list[str] = []
+    if isinstance(entry.get("ip"), str):
+        candidates.append(f"http://{entry['ip']}")
+    if isinstance(entry.get("url"), str):
+        candidates.append(entry["url"])
+    urls = entry.get("urls")
+    if isinstance(urls, dict):
+        for value in urls.values():
+            if isinstance(value, str):
+                candidates.append(value)
+            elif isinstance(value, list):
+                candidates.extend(item for item in value if isinstance(item, str))
+    for candidate in candidates:
+        try:
+            port = urlsplit(candidate).port
+        except ValueError:
+            continue
+        validated = validated_pinokio_app_port(port)
+        if validated is not None:
+            return validated
+    return None
+
+
+def rewrite_pinokio_process_urls(payload: Any) -> Any:
+    if not isinstance(payload, dict) or not isinstance(payload.get("info"), list):
+        return payload
+    for entry in payload["info"]:
+        if not isinstance(entry, dict):
+            continue
+        port = pinokio_process_port(entry)
+        if port is None:
+            continue
+        public_url = pinokio_app_public_url(port)
+        entry["url"] = public_url
+        entry["protocol"] = "https"
+        entry["urls"] = {"http": [], "https": [public_url]}
+    return payload
+
+
+def set_pinokio_app_session_cookie(response: Response, session_token: str) -> None:
+    response.set_cookie(
+        PINOKIO_APP_SESSION_COOKIE_NAME,
+        session_token,
+        max_age=settings.session_ttl_seconds,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/",
+        domain=settings.host_pinokio.strip().lower().rstrip("."),
+    )
+
+
+def clear_pinokio_app_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        PINOKIO_APP_SESSION_COOKIE_NAME,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/",
+        domain=settings.host_pinokio.strip().lower().rstrip("."),
+    )
+
+
+async def pinokio_auth_from_session_token(session_token: str | None) -> AuthContext:
+    if not session_token:
+        raise HTTPException(status_code=401, detail="missing browser session")
+    session = await database.get_browser_session_by_hash(hash_session_token(session_token))
+    if session is None:
+        raise HTTPException(status_code=401, detail="invalid browser session")
+    user = await database.get_user(session["user_id"])
+    if user is None or user.get("disabled_at") is not None:
+        raise HTTPException(status_code=403, detail="invalid browser session")
+    role = Role(user["role"])
+    return AuthContext(
+        subject_id=user["id"],
+        role=role,
+        scopes=scopes_for_role(role),
+        session_id=session["id"],
+        csrf_token=session["csrf_token"],
+    )
+
+
+async def authenticate_pinokio_app_request(request: Request) -> AuthContext:
+    authorization = request.headers.get("authorization")
+    session_token = request.cookies.get(PINOKIO_APP_SESSION_COOKIE_NAME) or request.cookies.get(settings.session_cookie_name)
+    if session_token:
+        auth = await pinokio_auth_from_session_token(session_token)
+    elif authorization and authorization.startswith("Bearer "):
+        auth = await authenticate_bearer_token(authorization.removeprefix("Bearer ").strip())
+    else:
+        raise HTTPException(status_code=401, detail="missing bearer token or Pinokio app session")
+    require_administrator(auth, "Pinokio access requires administrator role")
+    return auth
+
+
+def pinokio_forwarded_cookie_header(raw_cookie: str | None) -> str | None:
+    if not raw_cookie:
+        return None
+    private_cookie_names = {settings.session_cookie_name, PINOKIO_APP_SESSION_COOKIE_NAME}
+    forwarded: list[str] = []
+    for part in raw_cookie.split(";"):
+        cookie = part.strip()
+        name, separator, _value = cookie.partition("=")
+        if separator and name not in private_cookie_names:
+            forwarded.append(cookie)
+    return "; ".join(forwarded) or None
+
+
+def pinokio_scheduler_owner(auth: AuthContext) -> str:
+    identity = "\0".join((auth.subject_id, auth.session_id or auth.key_prefix or "bearer", PINOKIO_RUNTIME))
+    return "pinokio-session-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def pinokio_resolution() -> RuntimeResolution:
+    return RuntimeResolution(
+        public_alias="pinokio",
+        model_id=PINOKIO_MODEL_ID,
+        model_version=PINOKIO_MODEL_VERSION,
+        resolved_model_version=PINOKIO_RESOLVED_VERSION,
+        runtime=PINOKIO_RUNTIME,
+        preferred_runtime=PINOKIO_RUNTIME,
+        requires_gpu=True,
+        resource_label="expected",
+        runtime_policy="pinokio_admin_session",
+    )
+
+
+def validated_pinokio_worker_url() -> str:
+    url, error = validate_lan_runtime_base_url(
+        settings.lan_pinokio_worker_url,
+        approved_hostname=settings.lan_pinokio_worker_hostname,
+        approved_cidrs=settings.lan_pinokio_worker_allowed_cidrs,
+        approved_path="/pinokio",
+    )
+    if error is None and not settings.lan_pinokio_worker_tls_ca_file.strip():
+        error = "LAN runtime CA file is not configured"
+    if error is None and not settings.runtime_control_token.strip():
+        error = "runtime control credential is not configured"
+    if error is not None or not url:
+        raise HTTPException(
+            status_code=503,
+            detail={"type": "pinokio_runtime_unconfigured", "message": error or "Pinokio worker URL is not configured"},
+        )
+    return url.rstrip("/")
+
+
+def pinokio_runtime_job(owner: str, lease_expires_at: Any) -> dict[str, Any]:
+    encoded_expiry = jsonable_encoder(lease_expires_at)
+    return {
+        "id": f"pinokio_{hashlib.sha256(owner.encode('utf-8')).hexdigest()[:24]}",
+        "runtime": PINOKIO_RUNTIME,
+        "model_alias": "pinokio",
+        "resolved_model_version": PINOKIO_RESOLVED_VERSION,
+        "modality": "application",
+        "operation": "pinokio-session",
+        "request_params": {},
+        "artifacts": [],
+        "durable_job": False,
+        "lease_expires_at": str(encoded_expiry),
+    }
+
+
+def pinokio_power_limit_is_safe(metrics: dict[str, Any] | None) -> bool:
+    devices = ((metrics or {}).get("gpu") or {}).get("devices") or []
+    limits = [device.get("power_limit_w") for device in devices if isinstance(device, dict)]
+    return bool(limits) and all(isinstance(value, (int, float)) and abs(float(value) - 125.0) < 0.1 for value in limits)
+
+
+async def pinokio_worker_status() -> dict[str, Any] | None:
+    validated_pinokio_worker_url()
+    return await runtime_control_runner(settings.pinokio_session_lease_ttl_seconds).remote_runtime_get(
+        PINOKIO_RUNTIME,
+        "/b1/runtime/status",
+    )
+
+
+async def pinokio_session_public_status(auth: AuthContext) -> dict[str, Any]:
+    owner = pinokio_scheduler_owner(auth)
+    lease = scheduler_lease_view(await database.get_scheduler_owner())
+    owned = bool(lease and lease.get("active") is True and lease.get("owner") == owner)
+    worker: dict[str, Any] | None = None
+    configuration_error: str | None = None
+    try:
+        worker = await pinokio_worker_status()
+    except HTTPException as exc:
+        configuration_error = str(exc.detail)
+    return {
+        "status": "active" if owned else "inactive",
+        "active": owned,
+        "runtime": PINOKIO_RUNTIME,
+        "version": PINOKIO_MODEL_VERSION,
+        "lease": jsonable_encoder(lease) if owned else None,
+        "worker": worker,
+        "heartbeat_seconds": settings.pinokio_session_heartbeat_seconds,
+        "lease_ttl_seconds": settings.pinokio_session_lease_ttl_seconds,
+        "configuration_error": configuration_error,
+    }
+
+
+async def authenticate_pinokio_websocket(websocket: WebSocket, *, allow_app_cookie: bool = False) -> AuthContext | None:
+    authorization = websocket.headers.get("authorization")
+    try:
+        app_session_token = websocket.cookies.get(PINOKIO_APP_SESSION_COOKIE_NAME) if allow_app_cookie else None
+        if app_session_token:
+            auth = await pinokio_auth_from_session_token(app_session_token)
+        elif authorization and authorization.startswith("Bearer "):
+            auth = await authenticate_bearer_token(authorization.removeprefix("Bearer ").strip())
+        else:
+            session_token = websocket.cookies.get(settings.session_cookie_name)
+            if allow_app_cookie and not session_token:
+                session_token = websocket.cookies.get(PINOKIO_APP_SESSION_COOKIE_NAME)
+            auth = await pinokio_auth_from_session_token(session_token)
+        require_administrator(auth, "Pinokio access requires administrator role")
+        return auth
+    except HTTPException:
+        await websocket.close(code=1008)
+        return None
+
+
+def pinokio_lease_conflict(lease: dict[str, Any] | None) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "type": "scheduler_busy",
+            "message": "GPU scheduler lease is held by another owner",
+            "retryable": True,
+            "lease": jsonable_encoder(lease),
+        },
+        headers={"Retry-After": "1"},
+    )
+
+
+async def prepare_pinokio_session(auth: AuthContext) -> dict[str, Any]:
+    validated_pinokio_worker_url()
+    owner = pinokio_scheduler_owner(auth)
+    ttl = settings.pinokio_session_lease_ttl_seconds
+    lease = await database.acquire_scheduler_owner(owner, ttl)
+    if not lease.get("acquired"):
+        raise pinokio_lease_conflict(lease)
+    job = pinokio_runtime_job(owner, lease.get("lease_expires_at"))
+    runner = runtime_control_runner(ttl)
+    try:
+        await runner.unload_gpu_runtimes_for_job(job)
+        await runner.verify_vram_or_recover(job)
+        metrics = await runner.runtime_metrics(PINOKIO_RUNTIME)
+        if not pinokio_power_limit_is_safe(metrics):
+            raise RuntimePreparationError("P40 power limit is not confirmed at 125 W")
+        await runner.load_runtime_model(job)
+        await runner.warm_runtime_model(job)
+        await runner.record_runtime_idle_for_job(job, {"source": "pinokio_session", "owner_hash": owner[-16:]})
+        pinokio_runtime_heartbeat_last[owner] = monotonic()
+    except Exception:
+        with suppress(Exception):
+            await runner.post_runtime_control(PINOKIO_RUNTIME, "recover", runner.runtime_control_payload(job))
+        await database.release_scheduler_owner(owner)
+        raise
+    return await pinokio_session_public_status(auth)
+
+
+async def touch_pinokio_session(auth: AuthContext, *, force: bool = False) -> dict[str, Any]:
+    owner = pinokio_scheduler_owner(auth)
+    async with pinokio_runtime_heartbeat_lock:
+        current = scheduler_lease_view(await database.get_scheduler_owner())
+        if not current or current.get("active") is not True or current.get("owner") != owner:
+            raise pinokio_lease_conflict(current)
+        now = monotonic()
+        if not force and now - pinokio_runtime_heartbeat_last.get(owner, 0.0) < settings.pinokio_session_heartbeat_seconds:
+            return current
+        lease = await database.acquire_scheduler_owner(owner, settings.pinokio_session_lease_ttl_seconds)
+        if not lease.get("acquired"):
+            raise pinokio_lease_conflict(lease)
+        job = pinokio_runtime_job(owner, lease.get("lease_expires_at"))
+        runner = runtime_control_runner(settings.pinokio_session_lease_ttl_seconds)
+        await runner.warm_runtime_model(job)
+        await runner.record_runtime_idle_for_job(job, {"source": "pinokio_heartbeat", "owner_hash": owner[-16:]})
+        pinokio_runtime_heartbeat_last[owner] = now
+        return scheduler_lease_view(lease) or lease
+
+
+async def stop_pinokio_session(auth: AuthContext) -> dict[str, Any]:
+    owner = pinokio_scheduler_owner(auth)
+    current = scheduler_lease_view(await database.get_scheduler_owner())
+    if current and current.get("active") is True and current.get("owner") != owner:
+        raise pinokio_lease_conflict(current)
+    lease = await database.acquire_scheduler_owner(owner, settings.pinokio_session_lease_ttl_seconds)
+    if not lease.get("acquired"):
+        raise pinokio_lease_conflict(lease)
+    job = pinokio_runtime_job(owner, lease.get("lease_expires_at"))
+    runner = runtime_control_runner(settings.pinokio_session_lease_ttl_seconds)
+    try:
+        result = await runner.post_runtime_control(PINOKIO_RUNTIME, "unload", runner.runtime_unload_payload(PINOKIO_RUNTIME, job))
+        runner.assert_runtime_prepared(PINOKIO_RUNTIME, "unload", result)
+        released, verification = await runner.unload_vram_release_check(PINOKIO_RUNTIME)
+        if not released:
+            raise RuntimePreparationError("Pinokio retained P40 VRAM after unload")
+        await runner.upsert_runtime_state(
+            {
+                "runtime": PINOKIO_RUNTIME,
+                "status": "unload_ok",
+                "stage": "idle_unloaded",
+                "active_model": None,
+                "model_alias": None,
+                "resolved_model_version": None,
+                "job_id": job["id"],
+                "details": {"source": "pinokio_session_stop", "vram_verification": verification},
+            }
+        )
+    finally:
+        pinokio_runtime_heartbeat_last.pop(owner, None)
+        await database.release_scheduler_owner(owner)
+    return {"status": "stopped", "runtime": PINOKIO_RUNTIME}
+
+
+def pinokio_request_headers(request: Request, *, app_port: int | None = None) -> dict[str, str]:
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in RUNTIME_PROXY_FORBIDDEN_REQUEST_HEADERS
+        and key.lower() not in {"cookie", "x-b1-pinokio-app-port", "x-b1-pinokio-upstream-authorization", "x-b1-public-host"}
+    }
+    raw_cookie = request.headers.get("cookie", "")
+    forwarded_cookie = pinokio_forwarded_cookie_header(raw_cookie)
+    if forwarded_cookie:
+        headers["Cookie"] = forwarded_cookie
+    headers["Authorization"] = f"Bearer {settings.runtime_control_token}"
+    headers["X-B1-Public-Host"] = request.url.hostname or settings.host_pinokio
+    if app_port is not None and request.cookies.get(PINOKIO_APP_SESSION_COOKIE_NAME):
+        app_authorization = request.headers.get("authorization")
+        if app_authorization and len(app_authorization) <= 8192:
+            headers["X-B1-Pinokio-Upstream-Authorization"] = app_authorization
+    return headers
+
+
+def attach_pinokio_app_cookie(response: Response, request: Request) -> None:
+    session_token = request.cookies.get(settings.session_cookie_name)
+    if session_token:
+        set_pinokio_app_session_cookie(response, session_token)
+
+
+async def proxy_pinokio_http(
+    path: str,
+    request: Request,
+    *,
+    app_port: int | None = None,
+    lease_auth: AuthContext | None = None,
+) -> Response:
+    base_url = validated_pinokio_worker_url()
+    if app_port is None:
+        url = f"{base_url}/ui/{path.lstrip('/')}"
+    else:
+        url = f"{base_url}/app/{app_port}/{path.lstrip('/')}"
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    body = await request.body()
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=None, write=300.0, pool=10.0),
+        verify=settings.lan_pinokio_worker_tls_ca_file,
+        trust_env=False,
+    )
+    heartbeat_stop = asyncio.Event()
+    upstream: httpx.Response | None = None
+
+    async def maintain_lease() -> None:
+        if lease_auth is None:
+            return
+        while not heartbeat_stop.is_set():
+            try:
+                await asyncio.wait_for(
+                    heartbeat_stop.wait(),
+                    timeout=max(5.0, float(settings.pinokio_session_heartbeat_seconds)),
+                )
+            except TimeoutError:
+                try:
+                    await touch_pinokio_session(lease_auth, force=True)
+                except Exception:
+                    heartbeat_stop.set()
+                    if upstream is not None:
+                        with suppress(Exception):
+                            await upstream.aclose()
+                    return
+
+    heartbeat_task = asyncio.create_task(maintain_lease(), name="b1-pinokio-http-lease-heartbeat")
+    try:
+        upstream = await client.send(
+            client.build_request(request.method, url, content=body, headers=pinokio_request_headers(request, app_port=app_port)),
+            stream=True,
+        )
+    except httpx.HTTPError as exc:
+        heartbeat_stop.set()
+        heartbeat_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat_task
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Pinokio runtime proxy failure: {exc.__class__.__name__}") from exc
+
+    async def close_upstream() -> None:
+        heartbeat_stop.set()
+        heartbeat_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat_task
+        await upstream.aclose()
+        await client.aclose()
+
+    forbidden = {"connection", "content-length", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "server"}
+    response_headers = {key: value for key, value in upstream.headers.items() if key.lower() not in forbidden}
+    if app_port is None and path.strip("/") == "info/procs" and upstream.status_code < 400:
+        content = await upstream.aread()
+        with suppress(json.JSONDecodeError, UnicodeDecodeError):
+            payload = rewrite_pinokio_process_urls(json.loads(content.decode("utf-8")))
+            content = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            response_headers["Content-Type"] = "application/json"
+            response_headers.pop("content-encoding", None)
+        await close_upstream()
+        response = Response(content=content, status_code=upstream.status_code, headers=response_headers)
+        attach_pinokio_app_cookie(response, request)
+        return response
+    response = StreamingResponse(
+        upstream.aiter_raw(),
+        status_code=upstream.status_code,
+        headers=response_headers,
+        background=BackgroundTask(close_upstream),
+    )
+    if app_port is None:
+        attach_pinokio_app_cookie(response, request)
+    return response
+
+
+def pinokio_worker_ssl_context() -> ssl.SSLContext:
+    return ssl.create_default_context(cafile=settings.lan_pinokio_worker_tls_ca_file)
+
+
+async def bridge_pinokio_websocket(websocket: WebSocket, path: str, *, app_port: int | None = None) -> None:
+    auth = await authenticate_pinokio_websocket(websocket, allow_app_cookie=app_port is not None)
+    if auth is None:
+        return
+    try:
+        await touch_pinokio_session(auth, force=True)
+        base_url = f"{validated_pinokio_worker_url()}/{'app/' + str(app_port) if app_port is not None else 'ui'}"
+        tls_context = pinokio_worker_ssl_context()
+    except (HTTPException, OSError):
+        await websocket.close(code=1013)
+        return
+
+    async def heartbeat() -> bool:
+        try:
+            await touch_pinokio_session(auth, force=True)
+            return True
+        except Exception:
+            return False
+
+    extra_headers = {
+        "Authorization": f"Bearer {settings.runtime_control_token}",
+        "X-B1-Public-Host": websocket.url.hostname or settings.host_pinokio,
+    }
+    forwarded_cookie = pinokio_forwarded_cookie_header(websocket.headers.get("cookie"))
+    if forwarded_cookie:
+        extra_headers["Cookie"] = forwarded_cookie
+    if app_port is not None and websocket.cookies.get(PINOKIO_APP_SESSION_COOKIE_NAME):
+        app_authorization = websocket.headers.get("authorization")
+        if app_authorization and len(app_authorization) <= 8192:
+            extra_headers["X-B1-Pinokio-Upstream-Authorization"] = app_authorization
+    await bridge_runtime_websocket(
+        websocket,
+        base_url=base_url,
+        path=path,
+        log_name=f"pinokio-app-{app_port}" if app_port is not None else "pinokio",
+        extra_headers=extra_headers,
+        ssl_context=tls_context,
+        heartbeat_handler=heartbeat,
+        heartbeat_seconds=settings.pinokio_session_heartbeat_seconds,
+    )
+
+
+def pinokio_launcher_html() -> str:
+    return """<!doctype html>
+<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
+<title>B1 Pinokio</title><style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#101218;color:#f4f5f7}body{margin:0;min-height:100vh;display:grid;place-items:center}.card{width:min(34rem,calc(100% - 2rem));background:#191d27;border:1px solid #30384a;border-radius:16px;padding:2rem;box-shadow:0 24px 60px #0008}h1{margin-top:0}p{color:#bdc5d6;line-height:1.5}label{display:block;margin:.8rem 0 .3rem}input,button{box-sizing:border-box;width:100%;padding:.75rem;border-radius:8px;border:1px solid #46516a;background:#10141d;color:#fff}button{margin-top:1rem;background:#5667f5;border:0;font-weight:700;cursor:pointer}button.secondary{background:#30384a}.hidden{display:none}.status{padding:.75rem;border-radius:8px;background:#10141d;margin:1rem 0;white-space:pre-wrap}.error{color:#ff9d9d}</style></head>
+<body><main class=\"card\"><h1>Pinokio 8.2.0 on B1</h1><p>Administrator-only session on the shared Tesla P40. Starting Pinokio acquires B1's GPU lease and suspends other P40 runtimes.</p>
+<div id=\"status\" class=\"status\">Checking B1 session…</div>
+<form id=\"login\" class=\"hidden\"><label>Username</label><input name=\"username\" autocomplete=\"username\" required><label>Password</label><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required><button>Sign in</button></form>
+<div id=\"actions\" class=\"hidden\"><button id=\"start\">Start and open Pinokio</button><button id=\"stop\" class=\"secondary\">Stop Pinokio and release P40</button></div>
+<p id=\"error\" class=\"error\"></p></main><script>
+let csrf='';let active=false;const status=document.querySelector('#status'),login=document.querySelector('#login'),actions=document.querySelector('#actions'),error=document.querySelector('#error');
+async function json(url,options={}){const r=await fetch(url,{credentials:'same-origin',...options,headers:{'Content-Type':'application/json',...(csrf?{'X-B1-CSRF':csrf}:{}),...(options.headers||{})}});let body={};try{body=await r.json()}catch{}if(!r.ok)throw new Error(body.detail?.message||body.detail||('HTTP '+r.status));return body}
+async function refresh(){error.textContent='';const auth=await json('/auth/status');csrf=auth.csrf_token||'';if(!auth.authenticated){status.textContent='Sign in with a B1 administrator account.';login.classList.remove('hidden');actions.classList.add('hidden');return}if(auth.role!=='admin'){status.textContent='Pinokio requires the B1 administrator role.';login.classList.add('hidden');actions.classList.add('hidden');return}login.classList.add('hidden');actions.classList.remove('hidden');const state=await json('/b1/pinokio/session');active=state.active;status.textContent=active?'Pinokio is active; the P40 lease is held by this session.':'Pinokio is stopped; the P40 is available to B1.';document.querySelector('#start').textContent=active?'Open Pinokio':'Start and open Pinokio'}
+login.addEventListener('submit',async e=>{e.preventDefault();const d=new FormData(login);try{await json('/auth/login',{method:'POST',body:JSON.stringify({username:d.get('username'),password:d.get('password')})});await refresh()}catch(x){error.textContent=x.message}});
+document.querySelector('#start').onclick=async()=>{try{if(!active)await json('/b1/pinokio/session/start',{method:'POST',body:'{}'});location.href='/'}catch(x){error.textContent=x.message}};
+document.querySelector('#stop').onclick=async()=>{try{await json('/b1/pinokio/session/stop',{method:'POST',body:'{}'});await refresh()}catch(x){error.textContent=x.message}};
+refresh().catch(x=>error.textContent=x.message);setInterval(()=>{if(active)json('/b1/pinokio/session/heartbeat',{method:'POST',body:'{}'}).catch(x=>error.textContent=x.message)},15000);
+</script></body></html>"""
+
+
+@app.get("/b1/pinokio/launcher", include_in_schema=False)
+async def pinokio_launcher() -> Response:
+    return Response(content=pinokio_launcher_html(), media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/b1/pinokio/session")
+async def pinokio_session_status(auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "Pinokio access requires administrator role")
+    return await pinokio_session_public_status(auth)
+
+
+@app.post("/b1/pinokio/session/start")
+async def pinokio_session_start(response: Response, auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "Pinokio access requires administrator role")
+    try:
+        result = await prepare_pinokio_session(auth)
+    except RuntimePreparationError as exc:
+        raise HTTPException(status_code=503, detail={"type": "pinokio_runtime_prepare_failed", "message": str(exc)}) from exc
+    request = current_request.get()
+    if request is not None:
+        session_token = request.cookies.get(settings.session_cookie_name)
+        if session_token:
+            set_pinokio_app_session_cookie(response, session_token)
+    await record_audit_event(auth, "pinokio.session_started", target_type="runtime", target_id=PINOKIO_RUNTIME, summary="Started B1-managed Pinokio session")
+    return result
+
+
+@app.post("/b1/pinokio/session/heartbeat")
+async def pinokio_session_heartbeat(auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "Pinokio access requires administrator role")
+    lease = await touch_pinokio_session(auth, force=True)
+    return {"status": "active", "lease": jsonable_encoder(lease)}
+
+
+@app.post("/b1/pinokio/session/stop")
+async def pinokio_session_stop(response: Response, auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "Pinokio access requires administrator role")
+    result = await stop_pinokio_session(auth)
+    clear_pinokio_app_session_cookie(response)
+    await record_audit_event(auth, "pinokio.session_stopped", target_type="runtime", target_id=PINOKIO_RUNTIME, summary="Stopped B1-managed Pinokio session")
+    return result
+
+
+FACEFUSION_RUNTIME = "lan-facefusion-worker"
+FACEFUSION_MODEL_ID = "facefusion"
+FACEFUSION_MODEL_VERSION = "3.8.3"
+FACEFUSION_RESOLVED_VERSION = f"{FACEFUSION_MODEL_ID}@{FACEFUSION_MODEL_VERSION}"
+
+
+def facefusion_same_origin_mutation(request: Request) -> bool:
+    """Permit unmodified Gradio mutations only on the stamped FaceFusion host."""
+
+    if request.headers.get("X-B1-Compatibility", "").strip().lower() != "facefusion-native":
+        return False
+    host_header = request.headers.get("host", "").strip()
+    origin_header = request.headers.get("origin", "").strip()
+    if not host_header or not origin_header:
+        return False
+    try:
+        request_origin = normalize_cors_origin(f"https://{host_header}")
+        browser_origin = normalize_cors_origin(origin_header)
+        hostname = urlsplit(request_origin).hostname
+    except ValueError:
+        return False
+    return browser_origin == request_origin and hostname == settings.host_facefusion.strip().lower().rstrip(".")
+
+
+def facefusion_scheduler_owner(auth: AuthContext) -> str:
+    identity = "\0".join((auth.subject_id, auth.session_id or auth.key_prefix or "bearer", FACEFUSION_RUNTIME))
+    return "facefusion-session-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def facefusion_resolution() -> RuntimeResolution:
+    return RuntimeResolution(
+        public_alias="facefusion",
+        model_id=FACEFUSION_MODEL_ID,
+        model_version=FACEFUSION_MODEL_VERSION,
+        resolved_model_version=FACEFUSION_RESOLVED_VERSION,
+        runtime=FACEFUSION_RUNTIME,
+        preferred_runtime=FACEFUSION_RUNTIME,
+        requires_gpu=True,
+        resource_label="expected",
+        runtime_policy="facefusion_admin_session",
+    )
+
+
+def validated_facefusion_worker_url() -> str:
+    url, error = validate_lan_runtime_base_url(
+        settings.lan_facefusion_worker_url,
+        approved_hostname=settings.lan_facefusion_worker_hostname,
+        approved_cidrs=settings.lan_facefusion_worker_allowed_cidrs,
+        approved_path="/facefusion",
+    )
+    if error is None and not settings.lan_facefusion_worker_tls_ca_file.strip():
+        error = "LAN runtime CA file is not configured"
+    if error is None and not settings.runtime_control_token.strip():
+        error = "runtime control credential is not configured"
+    if error is not None or not url:
+        raise HTTPException(
+            status_code=503,
+            detail={"type": "facefusion_runtime_unconfigured", "message": error or "FaceFusion worker URL is not configured"},
+        )
+    return url.rstrip("/")
+
+
+def facefusion_runtime_job(owner: str, lease_expires_at: Any) -> dict[str, Any]:
+    return {
+        "id": f"facefusion_{hashlib.sha256(owner.encode('utf-8')).hexdigest()[:24]}",
+        "runtime": FACEFUSION_RUNTIME,
+        "model_alias": FACEFUSION_MODEL_ID,
+        "resolved_model_version": FACEFUSION_RESOLVED_VERSION,
+        "modality": "application",
+        "operation": "facefusion-session",
+        "request_params": {},
+        "artifacts": [],
+        "durable_job": False,
+        "lease_expires_at": str(jsonable_encoder(lease_expires_at)),
+    }
+
+
+def facefusion_power_limit_is_safe(metrics: dict[str, Any] | None) -> bool:
+    devices = ((metrics or {}).get("gpu") or {}).get("devices") or []
+    limits = [device.get("power_limit_w") for device in devices if isinstance(device, dict)]
+    return bool(limits) and all(isinstance(value, (int, float)) and abs(float(value) - 125.0) < 0.1 for value in limits)
+
+
+async def facefusion_worker_status() -> dict[str, Any] | None:
+    validated_facefusion_worker_url()
+    return await runtime_control_runner(settings.facefusion_session_lease_ttl_seconds).remote_runtime_get(
+        FACEFUSION_RUNTIME,
+        "/b1/runtime/status",
+    )
+
+
+async def facefusion_session_public_status(auth: AuthContext) -> dict[str, Any]:
+    owner = facefusion_scheduler_owner(auth)
+    lease = scheduler_lease_view(await database.get_scheduler_owner())
+    owned = bool(lease and lease.get("active") is True and lease.get("owner") == owner)
+    worker: dict[str, Any] | None = None
+    configuration_error: str | None = None
+    try:
+        worker = await facefusion_worker_status()
+    except HTTPException as exc:
+        configuration_error = str(exc.detail)
+    return {
+        "status": "active" if owned else "inactive",
+        "active": owned,
+        "runtime": FACEFUSION_RUNTIME,
+        "version": FACEFUSION_MODEL_VERSION,
+        "lease": jsonable_encoder(lease) if owned else None,
+        "worker": worker,
+        "heartbeat_seconds": settings.facefusion_session_heartbeat_seconds,
+        "lease_ttl_seconds": settings.facefusion_session_lease_ttl_seconds,
+        "configuration_error": configuration_error,
+    }
+
+
+def facefusion_lease_conflict(lease: dict[str, Any] | None) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "type": "scheduler_busy",
+            "message": "GPU scheduler lease is held by another owner",
+            "retryable": True,
+            "lease": jsonable_encoder(lease),
+        },
+        headers={"Retry-After": "1"},
+    )
+
+
+async def prepare_facefusion_session(auth: AuthContext) -> dict[str, Any]:
+    validated_facefusion_worker_url()
+    owner = facefusion_scheduler_owner(auth)
+    ttl = settings.facefusion_session_lease_ttl_seconds
+    lease = await database.acquire_scheduler_owner(owner, ttl)
+    if not lease.get("acquired"):
+        raise facefusion_lease_conflict(lease)
+    job = facefusion_runtime_job(owner, lease.get("lease_expires_at"))
+    runner = runtime_control_runner(ttl)
+    try:
+        await runner.unload_gpu_runtimes_for_job(job)
+        await runner.verify_vram_or_recover(job)
+        metrics = await runner.runtime_metrics(FACEFUSION_RUNTIME)
+        if not facefusion_power_limit_is_safe(metrics):
+            raise RuntimePreparationError("P40 power limit is not confirmed at 125 W")
+        await runner.load_runtime_model(job)
+        await runner.warm_runtime_model(job)
+        await runner.record_runtime_idle_for_job(job, {"source": "facefusion_session", "owner_hash": owner[-16:]})
+        facefusion_runtime_heartbeat_last[owner] = monotonic()
+    except Exception:
+        with suppress(Exception):
+            await runner.post_runtime_control(FACEFUSION_RUNTIME, "recover", runner.runtime_control_payload(job))
+        await database.release_scheduler_owner(owner)
+        raise
+    return await facefusion_session_public_status(auth)
+
+
+async def touch_facefusion_session(auth: AuthContext, *, force: bool = False) -> dict[str, Any]:
+    owner = facefusion_scheduler_owner(auth)
+    async with facefusion_runtime_heartbeat_lock:
+        current = scheduler_lease_view(await database.get_scheduler_owner())
+        if not current or current.get("active") is not True or current.get("owner") != owner:
+            raise facefusion_lease_conflict(current)
+        now = monotonic()
+        if not force and now - facefusion_runtime_heartbeat_last.get(owner, 0.0) < settings.facefusion_session_heartbeat_seconds:
+            return current
+        lease = await database.acquire_scheduler_owner(owner, settings.facefusion_session_lease_ttl_seconds)
+        if not lease.get("acquired"):
+            raise facefusion_lease_conflict(lease)
+        job = facefusion_runtime_job(owner, lease.get("lease_expires_at"))
+        runner = runtime_control_runner(settings.facefusion_session_lease_ttl_seconds)
+        await runner.warm_runtime_model(job)
+        await runner.record_runtime_idle_for_job(job, {"source": "facefusion_heartbeat", "owner_hash": owner[-16:]})
+        facefusion_runtime_heartbeat_last[owner] = now
+        return scheduler_lease_view(lease) or lease
+
+
+async def stop_facefusion_session(auth: AuthContext) -> dict[str, Any]:
+    owner = facefusion_scheduler_owner(auth)
+    current = scheduler_lease_view(await database.get_scheduler_owner())
+    if current and current.get("active") is True and current.get("owner") != owner:
+        raise facefusion_lease_conflict(current)
+    lease = await database.acquire_scheduler_owner(owner, settings.facefusion_session_lease_ttl_seconds)
+    if not lease.get("acquired"):
+        raise facefusion_lease_conflict(lease)
+    job = facefusion_runtime_job(owner, lease.get("lease_expires_at"))
+    runner = runtime_control_runner(settings.facefusion_session_lease_ttl_seconds)
+    try:
+        result = await runner.post_runtime_control(FACEFUSION_RUNTIME, "unload", runner.runtime_unload_payload(FACEFUSION_RUNTIME, job))
+        runner.assert_runtime_prepared(FACEFUSION_RUNTIME, "unload", result)
+        released, verification = await runner.unload_vram_release_check(FACEFUSION_RUNTIME)
+        if not released:
+            raise RuntimePreparationError("FaceFusion retained P40 VRAM after unload")
+        await runner.upsert_runtime_state(
+            {
+                "runtime": FACEFUSION_RUNTIME,
+                "status": "unload_ok",
+                "stage": "idle_unloaded",
+                "active_model": None,
+                "model_alias": None,
+                "resolved_model_version": None,
+                "job_id": job["id"],
+                "details": {"source": "facefusion_session_stop", "vram_verification": verification},
+            }
+        )
+    finally:
+        facefusion_runtime_heartbeat_last.pop(owner, None)
+        await database.release_scheduler_owner(owner)
+    return {"status": "stopped", "runtime": FACEFUSION_RUNTIME}
+
+
+def facefusion_forwarded_cookie_header(raw_cookie: str | None) -> str | None:
+    if not raw_cookie:
+        return None
+    forwarded: list[str] = []
+    for part in raw_cookie.split(";"):
+        cookie = part.strip()
+        name, separator, _value = cookie.partition("=")
+        if separator and name != settings.session_cookie_name:
+            forwarded.append(cookie)
+    return "; ".join(forwarded) or None
+
+
+def facefusion_request_headers(request: Request) -> dict[str, str]:
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in RUNTIME_PROXY_FORBIDDEN_REQUEST_HEADERS
+        and key.lower() not in {"cookie", "x-b1-public-host"}
+    }
+    forwarded_cookie = facefusion_forwarded_cookie_header(request.headers.get("cookie"))
+    if forwarded_cookie:
+        headers["Cookie"] = forwarded_cookie
+    headers["Authorization"] = f"Bearer {settings.runtime_control_token}"
+    headers["X-B1-Public-Host"] = request.url.hostname or settings.host_facefusion
+    return headers
+
+
+async def proxy_facefusion_http(path: str, request: Request, *, lease_auth: AuthContext) -> Response:
+    url = f"{validated_facefusion_worker_url()}/ui/{path.lstrip('/')}"
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    body = await request.body()
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=None, write=900.0, pool=10.0),
+        verify=settings.lan_facefusion_worker_tls_ca_file,
+        trust_env=False,
+    )
+    heartbeat_stop = asyncio.Event()
+    upstream: httpx.Response | None = None
+
+    async def maintain_lease() -> None:
+        while not heartbeat_stop.is_set():
+            try:
+                await asyncio.wait_for(heartbeat_stop.wait(), timeout=max(5.0, float(settings.facefusion_session_heartbeat_seconds)))
+            except TimeoutError:
+                try:
+                    await touch_facefusion_session(lease_auth, force=True)
+                except Exception:
+                    heartbeat_stop.set()
+                    if upstream is not None:
+                        with suppress(Exception):
+                            await upstream.aclose()
+                    return
+
+    heartbeat_task = asyncio.create_task(maintain_lease(), name="b1-facefusion-http-lease-heartbeat")
+    try:
+        upstream = await client.send(
+            client.build_request(request.method, url, content=body, headers=facefusion_request_headers(request)),
+            stream=True,
+        )
+    except httpx.HTTPError as exc:
+        heartbeat_stop.set()
+        heartbeat_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat_task
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"FaceFusion runtime proxy failure: {exc.__class__.__name__}") from exc
+
+    async def close_upstream() -> None:
+        heartbeat_stop.set()
+        heartbeat_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat_task
+        await upstream.aclose()
+        await client.aclose()
+
+    forbidden = {"connection", "content-length", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "server"}
+    response_headers = {key: value for key, value in upstream.headers.items() if key.lower() not in forbidden}
+    return StreamingResponse(
+        upstream.aiter_raw(),
+        status_code=upstream.status_code,
+        headers=response_headers,
+        background=BackgroundTask(close_upstream),
+    )
+
+
+async def authenticate_facefusion_websocket(websocket: WebSocket) -> AuthContext | None:
+    authorization = websocket.headers.get("authorization")
+    try:
+        if authorization and authorization.startswith("Bearer "):
+            auth = await authenticate_bearer_token(authorization.removeprefix("Bearer ").strip())
+        else:
+            auth = await pinokio_auth_from_session_token(websocket.cookies.get(settings.session_cookie_name))
+        require_administrator(auth, "FaceFusion access requires administrator role")
+        return auth
+    except HTTPException:
+        await websocket.close(code=1008)
+        return None
+
+
+async def bridge_facefusion_websocket(websocket: WebSocket, path: str) -> None:
+    auth = await authenticate_facefusion_websocket(websocket)
+    if auth is None:
+        return
+    try:
+        await touch_facefusion_session(auth, force=True)
+        base_url = f"{validated_facefusion_worker_url()}/ui"
+        tls_context = ssl.create_default_context(cafile=settings.lan_facefusion_worker_tls_ca_file)
+    except (HTTPException, OSError):
+        await websocket.close(code=1013)
+        return
+
+    async def heartbeat() -> bool:
+        try:
+            await touch_facefusion_session(auth, force=True)
+            return True
+        except Exception:
+            return False
+
+    await bridge_runtime_websocket(
+        websocket,
+        base_url=base_url,
+        path=path,
+        log_name="facefusion",
+        extra_headers={"Authorization": f"Bearer {settings.runtime_control_token}", "X-B1-Public-Host": websocket.url.hostname or settings.host_facefusion},
+        ssl_context=tls_context,
+        heartbeat_handler=heartbeat,
+        heartbeat_seconds=settings.facefusion_session_heartbeat_seconds,
+    )
+
+
+def facefusion_launcher_html() -> str:
+    return """<!doctype html>
+<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
+<title>B1 FaceFusion</title><style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#101218;color:#f4f5f7}body{margin:0;min-height:100vh;display:grid;place-items:center}.card{width:min(34rem,calc(100% - 2rem));background:#191d27;border:1px solid #30384a;border-radius:16px;padding:2rem;box-shadow:0 24px 60px #0008}h1{margin-top:0}p{color:#bdc5d6;line-height:1.5}label{display:block;margin:.8rem 0 .3rem}input,button{box-sizing:border-box;width:100%;padding:.75rem;border-radius:8px;border:1px solid #46516a;background:#10141d;color:#fff}button{margin-top:1rem;background:#5667f5;border:0;font-weight:700;cursor:pointer}button.secondary{background:#30384a}.hidden{display:none}.status{padding:.75rem;border-radius:8px;background:#10141d;margin:1rem 0;white-space:pre-wrap}.error{color:#ff9d9d}</style></head>
+<body><main class=\"card\"><h1>FaceFusion 3.8.3 on B1</h1><p>Administrator-only media session on the shared Tesla P40. Starting acquires B1's GPU lease; closing this page stops heartbeat renewal.</p>
+<div id=\"status\" class=\"status\">Checking B1 session…</div>
+<form id=\"login\" class=\"hidden\"><label>Username</label><input name=\"username\" autocomplete=\"username\" required><label>Password</label><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required><button>Sign in</button></form>
+<div id=\"actions\" class=\"hidden\"><button id=\"start\">Start and open FaceFusion</button><button id=\"stop\" class=\"secondary\">Stop FaceFusion and release P40</button></div>
+<p id=\"error\" class=\"error\"></p></main><script>
+let csrf='';let active=false;const status=document.querySelector('#status'),login=document.querySelector('#login'),actions=document.querySelector('#actions'),error=document.querySelector('#error');
+async function json(url,options={}){const r=await fetch(url,{credentials:'same-origin',...options,headers:{'Content-Type':'application/json',...(csrf?{'X-B1-CSRF':csrf}:{}),...(options.headers||{})}});let body={};try{body=await r.json()}catch{}if(!r.ok)throw new Error(body.detail?.message||body.detail||('HTTP '+r.status));return body}
+async function refresh(){error.textContent='';const auth=await json('/auth/status');csrf=auth.csrf_token||'';if(!auth.authenticated){status.textContent='Sign in with a B1 administrator account.';login.classList.remove('hidden');actions.classList.add('hidden');return}if(auth.role!=='admin'){status.textContent='FaceFusion requires the B1 administrator role.';login.classList.add('hidden');actions.classList.add('hidden');return}login.classList.add('hidden');actions.classList.remove('hidden');const state=await json('/b1/facefusion/session');active=state.active;status.textContent=active?'FaceFusion is active; this session holds the P40 lease.':'FaceFusion is stopped; the P40 remains available to B1.';document.querySelector('#start').textContent=active?'Open FaceFusion':'Start and open FaceFusion'}
+login.addEventListener('submit',async e=>{e.preventDefault();const d=new FormData(login);try{await json('/auth/login',{method:'POST',body:JSON.stringify({username:d.get('username'),password:d.get('password')})});await refresh()}catch(x){error.textContent=x.message}});
+document.querySelector('#start').onclick=async()=>{try{if(!active)await json('/b1/facefusion/session/start',{method:'POST',body:'{}'});location.href='/'}catch(x){error.textContent=x.message}};
+document.querySelector('#stop').onclick=async()=>{try{await json('/b1/facefusion/session/stop',{method:'POST',body:'{}'});await refresh()}catch(x){error.textContent=x.message}};
+refresh().catch(x=>error.textContent=x.message);setInterval(()=>{if(active)json('/b1/facefusion/session/heartbeat',{method:'POST',body:'{}'}).catch(x=>error.textContent=x.message)},15000);
+</script></body></html>"""
+
+
+@app.get("/b1/facefusion/launcher", include_in_schema=False)
+async def facefusion_launcher() -> Response:
+    return Response(content=facefusion_launcher_html(), media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/b1/facefusion/session")
+async def facefusion_session_status(auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "FaceFusion access requires administrator role")
+    return await facefusion_session_public_status(auth)
+
+
+@app.post("/b1/facefusion/session/start")
+async def facefusion_session_start(auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "FaceFusion access requires administrator role")
+    try:
+        result = await prepare_facefusion_session(auth)
+    except RuntimePreparationError as exc:
+        raise HTTPException(status_code=503, detail={"type": "facefusion_runtime_prepare_failed", "message": str(exc)}) from exc
+    await record_audit_event(auth, "facefusion.session_started", target_type="runtime", target_id=FACEFUSION_RUNTIME, summary="Started B1-managed FaceFusion session")
+    return result
+
+
+@app.post("/b1/facefusion/session/heartbeat")
+async def facefusion_session_heartbeat(auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "FaceFusion access requires administrator role")
+    lease = await touch_facefusion_session(auth, force=True)
+    return {"status": "active", "lease": jsonable_encoder(lease)}
+
+
+@app.post("/b1/facefusion/session/stop")
+async def facefusion_session_stop(auth: AuthContext = Depends(authenticate)) -> dict[str, Any]:
+    require_administrator(auth, "FaceFusion access requires administrator role")
+    result = await stop_facefusion_session(auth)
+    await record_audit_event(auth, "facefusion.session_stopped", target_type="runtime", target_id=FACEFUSION_RUNTIME, summary="Stopped B1-managed FaceFusion session")
+    return result
 
 
 def base_resource_policy() -> ResourcePolicy:
@@ -3941,6 +4991,8 @@ def scheduler_runtime_urls() -> dict[str, str]:
         "lan-localai-worker": settings.lan_localai_worker_url,
         "lan-deepseek-worker": settings.lan_deepseek_worker_url,
         "lan-p40-media": f"{p40_media_url}/media" if p40_media_url else "",
+        "lan-pinokio-worker": settings.lan_pinokio_worker_url,
+        "lan-facefusion-worker": settings.lan_facefusion_worker_url,
         "comfyui": settings.comfyui_url,
         "voicebox": settings.voicebox_url,
         "lipsync": settings.lipsync_url,
@@ -3966,6 +5018,8 @@ def runtime_control_runner(lease_ttl_seconds: int | None = None) -> GpuJobRunner
             "lan-localai-worker": settings.lan_localai_worker_tls_ca_file,
             "lan-deepseek-worker": settings.lan_deepseek_worker_tls_ca_file,
             "lan-p40-media": settings.lan_p40_media_tls_ca_file,
+            "lan-pinokio-worker": settings.lan_pinokio_worker_tls_ca_file,
+            "lan-facefusion-worker": settings.lan_facefusion_worker_tls_ca_file,
         },
         talking_head_lipsync_fallback_renderer=settings.talking_head_lipsync_fallback_renderer,
     )
@@ -7515,6 +8569,8 @@ async def startup() -> None:
                 "lan-localai-worker": settings_for_startup.lan_localai_worker_tls_ca_file,
                 "lan-deepseek-worker": settings_for_startup.lan_deepseek_worker_tls_ca_file,
                 "lan-p40-media": settings_for_startup.lan_p40_media_tls_ca_file,
+                "lan-pinokio-worker": settings_for_startup.lan_pinokio_worker_tls_ca_file,
+                "lan-facefusion-worker": settings_for_startup.lan_facefusion_worker_tls_ca_file,
             },
             comfyui_poll_seconds=settings_for_startup.comfyui_prompt_poll_seconds,
             comfyui_completion_timeout_seconds=settings_for_startup.comfyui_prompt_completion_timeout_seconds,
@@ -17157,6 +18213,19 @@ async def comfy_prompt(request: Request, idempotency_key: str | None = Header(de
 @app.websocket("/ws")
 async def native_ws(websocket: WebSocket) -> None:
     compatibility = compatibility_header_value(websocket.headers)
+    if compatibility == "facefusion-native":
+        await bridge_facefusion_websocket(websocket, "/ws")
+        return
+    if compatibility == "pinokio-app":
+        app_port = pinokio_app_port_from_hostname(websocket.url.hostname)
+        if app_port is None:
+            await websocket.close(code=1008)
+            return
+        await bridge_pinokio_websocket(websocket, "/ws", app_port=app_port)
+        return
+    if compatibility.startswith("pinokio"):
+        await bridge_pinokio_websocket(websocket, "/ws")
+        return
     if compatibility.startswith("voicebox"):
         if not await require_websocket_compatibility_access(websocket, compatibility, "jobs:read"):
             return
@@ -17173,6 +18242,19 @@ async def native_ws(websocket: WebSocket) -> None:
 @app.websocket("/{path:path}")
 async def compatibility_ws(path: str, websocket: WebSocket) -> None:
     compatibility = compatibility_header_value(websocket.headers)
+    if compatibility == "facefusion-native":
+        await bridge_facefusion_websocket(websocket, f"/{path}")
+        return
+    if compatibility == "pinokio-app":
+        app_port = pinokio_app_port_from_hostname(websocket.url.hostname)
+        if app_port is None:
+            await websocket.close(code=1008)
+            return
+        await bridge_pinokio_websocket(websocket, f"/{path}", app_port=app_port)
+        return
+    if compatibility.startswith("pinokio"):
+        await bridge_pinokio_websocket(websocket, f"/{path}")
+        return
     if compatibility.startswith("voicebox"):
         if not await require_websocket_compatibility_access(websocket, compatibility, "jobs:read"):
             return
@@ -17201,6 +18283,39 @@ async def compatibility_ws(path: str, websocket: WebSocket) -> None:
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
 async def compatibility_passthrough(path: str, request: Request) -> Response:
     compatibility = compatibility_header_value(request.headers)
+    if compatibility == "facefusion-native":
+        try:
+            auth = await authenticate(request.headers.get("authorization"))
+        except HTTPException:
+            return Response(status_code=307, headers={"Location": "/b1/facefusion/launcher"})
+        require_administrator(auth, "FaceFusion access requires administrator role")
+        try:
+            await touch_facefusion_session(auth)
+        except HTTPException:
+            if not path.strip("/"):
+                return Response(status_code=307, headers={"Location": "/b1/facefusion/launcher"})
+            raise
+        return await proxy_facefusion_http(path, request, lease_auth=auth)
+    if compatibility == "pinokio-app":
+        app_port = pinokio_app_port_from_hostname(request.url.hostname)
+        if app_port is None:
+            raise HTTPException(status_code=404, detail="invalid Pinokio app hostname")
+        auth = await authenticate_pinokio_app_request(request)
+        await touch_pinokio_session(auth)
+        return await proxy_pinokio_http(path, request, app_port=app_port, lease_auth=auth)
+    if compatibility.startswith("pinokio"):
+        try:
+            auth = await authenticate(request.headers.get("authorization"))
+        except HTTPException:
+            return Response(status_code=307, headers={"Location": "/b1/pinokio/launcher"})
+        require_administrator(auth, "Pinokio access requires administrator role")
+        try:
+            await touch_pinokio_session(auth)
+        except HTTPException:
+            if not path.strip("/"):
+                return Response(status_code=307, headers={"Location": "/b1/pinokio/launcher"})
+            raise
+        return await proxy_pinokio_http(path, request, lease_auth=auth)
     if compatibility.startswith("comfyui"):
         await require_http_compatibility_access(request, compatibility, compatibility_scope_for_method(request.method))
         return await proxy_comfyui_compatibility(path, request)

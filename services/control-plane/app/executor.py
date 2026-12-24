@@ -37,8 +37,8 @@ import httpx
 
 
 CPU_RUNTIMES = ["audio-cpu", "panel-cpu"]
-GPU_RUNTIMES = ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-p40-media", "comfyui", "voicebox", "lipsync"]
-LAN_MANAGED_GPU_RUNTIMES = {"lan-localai-worker", "lan-deepseek-worker", "lan-p40-media"}
+GPU_RUNTIMES = ["localai", "lan-localai-worker", "lan-deepseek-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker", "comfyui", "voicebox", "lipsync"]
+LAN_MANAGED_GPU_RUNTIMES = {"lan-localai-worker", "lan-deepseek-worker", "lan-p40-media", "lan-pinokio-worker", "lan-facefusion-worker"}
 MODEL_DOWNLOAD_RUNTIMES = ["model-download"]
 CPU_TTS_OPERATIONS = {"speech", "text-to-speech", "tts"}
 CPU_STT_OPERATIONS = {"transcription", "speech-to-text", "stt"}
@@ -964,6 +964,9 @@ class GpuJobRunner:
             runtime_config = runtime_smoke.get(runtime)
             if isinstance(runtime_config, dict):
                 payload["runtime_smoke_config"] = runtime_config
+        lease_expires_at = job.get("lease_expires_at")
+        if isinstance(lease_expires_at, str) and lease_expires_at.strip():
+            payload["lease_expires_at"] = lease_expires_at.strip()
         return payload
 
     def configured_gpu_runtimes(self) -> list[str]:

@@ -42,6 +42,8 @@ class SettingsTests(unittest.TestCase):
             B1_HOST_MEDIA="media.test.lan",
             B1_HOST_COMFY="comfy.test.lan",
             B1_HOST_VOICE="voice.test.lan",
+            B1_HOST_PINOKIO="pinokio.test.lan",
+            B1_HOST_FACEFUSION="facefusion.test.lan",
             B1_HOST_MODELS="models.test.lan",
             B1_HOST_API="api.test.lan",
         )
@@ -56,6 +58,8 @@ class SettingsTests(unittest.TestCase):
                 "https://media.test.lan/",
                 "https://comfy.test.lan/healthz",
                 "https://voice.test.lan/healthz",
+                "https://pinokio.test.lan/healthz",
+                "https://facefusion.test.lan/healthz",
                 "https://models.test.lan/healthz",
                 "https://api.test.lan/healthz",
             ),

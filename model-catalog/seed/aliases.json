@@ -15,6 +15,7 @@
     { "alias": "video-text", "modality": "video", "preferred_runtime": "comfyui", "status": "uninstalled" },
     { "alias": "video-image", "modality": "video", "preferred_runtime": "comfyui", "status": "uninstalled" },
     { "alias": "talking-head-lipsync", "modality": "video", "preferred_runtime": "lan-p40-media", "status": "installed" },
+    { "alias": "facefusion", "modality": "workflow", "preferred_runtime": "lan-facefusion-worker", "status": "installed" },
     { "alias": "tts-fast", "modality": "tts", "preferred_runtime": "audio-cpu", "status": "cpu-placeholder" },
     { "alias": "tts-quality", "modality": "tts", "preferred_runtime": "voicebox", "status": "uninstalled" },
     { "alias": "stt-default", "modality": "stt", "preferred_runtime": "audio-cpu", "status": "cpu-placeholder" }

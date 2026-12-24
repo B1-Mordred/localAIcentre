@@ -4,6 +4,11 @@
 	servers {
 		protocols h1 h2
 	}
+	log default {
+		format filter {
+			request>uri regexp "^(/(?:facefusion/ui/)?gradio_api/file(?:=|%3[Dd])).*$" "${1}REDACTED"
+		}
+	}
 }
 
 (security_headers) {
@@ -23,6 +28,17 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
+		-Server
+	}
+}
+
+(pinokio_security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "same-origin"
 		Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
 		-Server
 	}
@@ -89,7 +105,7 @@ http://{$B1_HOST_CHAT:ai.b1.germering} {
 	import b1_tls
 	import media_capture_security_headers
 	import request_limits
-	@media_api path /auth/* /admin/* /v1/* /modelhub/* /workflows/* /healthz /openapi.json
+	@media_api path /auth/* /admin/* /v1/* /modelhub/* /workflows/* /artifacts/* /healthz /openapi.json
 	handle @media_api {
 		reverse_proxy control-plane:8000 {
 			header_up -X-B1-Compatibility
@@ -135,6 +151,33 @@ http://{$B1_HOST_CHAT:ai.b1.germering} {
 	import request_limits
 	reverse_proxy control-plane:8000 {
 		header_up X-B1-Compatibility voicebox-native
+	}
+}
+
+{$B1_HOST_PINOKIO:pinokio.ai.b1.germering} {
+	import b1_tls
+	import pinokio_security_headers
+	import request_limits
+	reverse_proxy control-plane:8000 {
+		header_up X-B1-Compatibility pinokio-native
+	}
+}
+
+{$B1_HOST_PINOKIO_APPS:*.pinokio.ai.b1.germering} {
+	import b1_tls
+	import pinokio_security_headers
+	import request_limits
+	reverse_proxy control-plane:8000 {
+		header_up X-B1-Compatibility pinokio-app
+	}
+}
+
+{$B1_HOST_FACEFUSION:facefusion.ai.b1.germering} {
+	import b1_tls
+	import pinokio_security_headers
+	import request_limits
+	reverse_proxy control-plane:8000 {
+		header_up X-B1-Compatibility facefusion-native
 	}
 }
 
