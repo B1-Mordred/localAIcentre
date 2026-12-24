@@ -170,7 +170,8 @@
   "resource_class": "requires-upgrade",
   "dependencies": [
     { "type": "runtime", "id": "comfyui" },
-    { "type": "model", "id": "video-text" }
+    { "type": "model", "id": "video-text" },
+    { "type": "model", "id": "b1-comfy-org-hunyuanvideo-1.5-480p-fp8-comfyui" }
   ],
   "limits": {
     "max_width": 848,

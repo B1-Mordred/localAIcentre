@@ -4188,6 +4188,25 @@ async def get_agent_run_lease(owner: str, acquisition_id: str) -> dict[str, Any]
     return dict(row) if row else None
 
 
+async def request_agent_run_cancel(owner: str, acquisition_id: str, epoch: int | None) -> None:
+    """Signal only this pending acquisition, without waiting for its owner lock.
+
+    No scheduler ownership or runtime is touched here. The preparing owner
+    observes this durable signal and cancels under its existing guard.
+    """
+    if engine is None:
+        raise RuntimeError("database engine is not configured")
+    stmt = update(agent_run_leases).where(
+        agent_run_leases.c.owner == owner,
+        agent_run_leases.c.acquisition_id == acquisition_id,
+        agent_run_leases.c.state == "starting",
+    )
+    if epoch is not None:
+        stmt = stmt.where(agent_run_leases.c.epoch == epoch)
+    async with engine.begin() as conn:
+        await conn.execute(stmt.values(state="cancel_requested", updated_at=datetime.now(tz=UTC)))
+
+
 async def put_agent_run_lease(owner: str, acquisition_id: str, state: str, epoch: int | None,
                               runtime: str, model: str) -> None:
     if engine is None:

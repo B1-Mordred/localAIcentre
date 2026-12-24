@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Library · FaceFusion</title>
+<style>
+:root{color-scheme:dark;--base:#101218;--panel:#191d27;--line:#333b4b;--muted:#aeb8ca;--ink:#f2f5fc;--accent:#b5c5ff;--hover:#282f40;--danger:#ffadb4;font:15px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--base);color:var(--ink)}main,header{width:min(1160px,94%);margin:auto}
+header,nav,.row,.tools,.heading,.bar,.actions,.controls,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.heading,.bar,footer{justify-content:space-between}header{padding:18px 0;border-bottom:1px solid var(--line)}
+header strong{letter-spacing:-.4px;font-size:18px}.brand{display:inline-grid;place-items:center;background:var(--accent);color:var(--base);font:bold 14px system-ui;width:32px;height:32px;border-radius:9px;margin-right:8px}
+nav a,nav span{padding:8px 12px;border-radius:8px}nav span{background:var(--hover);color:var(--accent);font-weight:600}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:-1px;line-height:1.2}
+h2{font-size:20px;line-height:1.3;overflow-wrap:anywhere}p,.muted,footer{color:var(--muted)}.heading{margin:32px 0 24px}.heading p{margin-top:4px}
+.storage{font-size:14px;min-width:240px}progress{width:100%;height:8px;display:block;margin:6px 0;accent-color:var(--accent)}
+button,input,select,.button{font:inherit;color:var(--ink);border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:8px 12px;min-height:40px}
+button,.button,select,input[type=checkbox]{cursor:pointer}button,.button{font-weight:550;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:not(:disabled):hover,.button:hover{background:var(--hover);text-decoration:none;border-color:#63718c}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}input[type=checkbox]{min-height:0;width:18px;height:18px;accent-color:#a6bcff;margin:0}
+input[type=search]{width:230px}input::placeholder{color:var(--muted)}button:disabled{opacity:.5;cursor:not-allowed}
+[hidden]{display:none!important}.danger{color:var(--danger)}.primary{color:#141b31;background:var(--accent)}button.primary:not(:disabled):hover{background:#d3dfff}
+.controls{gap:4px}.controls button{border-color:transparent;background:none;color:var(--muted);gap:10px}
+.controls [aria-pressed=true]{color:var(--ink);background:var(--hover);border-color:#53617c}
+.count{font-size:12px;background:var(--line);border-radius:6px;padding:1px 6px}
+.tools{gap:8px}.tools label{font-size:13px;color:var(--muted);display:grid;gap:4px}
+.bar{margin:16px 0}.selection{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:44px}
+.selection label{display:flex;gap:12px;align-items:center;font-size:14px}
+#notice:not(:empty),#lock:not(:empty){border-radius:8px;padding:10px 16px;margin:12px 0;background:var(--hover);color:var(--accent)}
+#notice.error,#problem{color:var(--danger)}#files{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)}
+.row{gap:16px;flex-wrap:nowrap;padding:14px 16px;border-bottom:1px solid var(--line)}.row:last-child{border:0}.row:hover{background:#1e2330}
+.row>input{flex:none}.thumb{position:relative;padding:0;width:132px;aspect-ratio:16/9;overflow:hidden;flex:none;border-radius:6px;background:var(--base)}
+.thumb img{width:100%;height:100%;object-fit:contain}.badge{position:absolute;bottom:4px;right:4px;background:#101218de;color:#fff;font:600 12px/1.5 system-ui;padding:0 6px;border-radius:4px}
+.info{flex:1;min-width:0}.name{overflow-wrap:anywhere;font-weight:600;line-height:1.35}
+.detail,.locked{font-size:13px;margin-top:4px;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
+.locked{color:#f5cd96}.actions{gap:6px;justify-content:flex-end}.actions button,.actions a{padding:8px 10px;font-size:13px;background:transparent}
+.actions .button{color:var(--accent)}.actions .danger{border-color:transparent}
+footer{padding:20px 0 40px;font-size:13px}.empty{text-align:center;padding:56px 16px}.empty p{margin:8px auto;max-width:48ch}
+dialog{background:var(--panel);color:var(--ink);padding:24px;border:1px solid #53617c;border-radius:14px;width:min(460px,94vw);max-height:92dvh}
+dialog::backdrop{background:#080b13cf}dialog p{margin:12px 0;overflow-wrap:anywhere}dialog label{display:grid;gap:6px}dialog input{width:100%}
+dialog .actions{margin-top:20px}#viewer{width:min(1024px,95vw)}#player>*{max-height:65vh;max-width:100%;margin:auto;display:block}#player video{width:100%;background:#090b10}
+@media(max-width:900px){.row{display:grid;grid-template-columns:20px 112px 1fr;gap:12px}.thumb{width:112px}.row .actions{grid-column:2/-1;justify-content:start}.tools{flex:1}.tools label:first-child{flex:1}.tools input[type=search]{width:100%}}
+@media(max-width:560px){body{font-size:14px}header{gap:8px;padding:12px 0}main,header{width:94%}nav{gap:4px}nav a,nav span{padding:6px}h1{font-size:26px}.heading{margin:20px 0}.storage{width:100%}.controls{gap:4px}.controls button{padding:8px;gap:5px;font-size:13px}.row{grid-template-columns:18px 86px minmax(0,1fr);gap:8px;padding:12px}.thumb{width:86px}.row .actions{grid-column:1/-1}.actions button,.actions a,button,select,input:not([type=checkbox]){min-height:44px}.detail{font-size:12px}.tools label:first-child{flex-basis:100%}.tools label{flex:1}dialog{padding:16px}}
+</style></head>
+<body>
+<header><strong><span class="brand">B1</span>FaceFusion</strong><nav aria-label="FaceFusion"><a href="/b1/facefusion/launcher">FaceFusion</a><span aria-current="page">Video Library</span></nav></header>
+<main>
+<section class="heading"><div><h1>Video Library</h1><p id="summary">Loading media…</p></div><div class="storage"><span id="space"></span><progress id="capacity" aria-label="Disk usage"></progress><span id="binSize" class="muted"></span></div></section>
+<div class="bar"><div class="controls" id="tabs" aria-label="Collections">
+<button data-tab="renders" aria-pressed="true">Renders <span class="count"></span></button>
+<button data-tab="uploads" aria-pressed="false">Uploads <span class="count"></span></button>
+<button data-tab="trash" aria-pressed="false">Recycle bin <span class="count"></span></button>
+</div><div class="tools">
+<label>Search<input type="search" id="query" placeholder="Find by filename"></label>
+<label>Type<select id="type"><option value="">All media</option><option value="video">Videos</option><option value="image">Images</option></select></label>
+<label>Sort by<select id="sort"><option value="date">Newest first</option><option value="old">Oldest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option><option value="duration">Longest first</option></select></label>
+</div></div>
+<p id="lock"></p><p id="notice" role="status" aria-live="polite"></p>
+<div class="bar"><div class="selection"><label><input type="checkbox" id="all">Select shown</label><span id="selected" class="muted"></span>
+<button id="bulkRestore" hidden>Restore selected</button><button id="bulk" hidden class="danger">Move to bin</button></div><span class="muted" id="shown"></span></div>
+<div id="files" aria-label="Media files"></div>
+<footer><span id="updated"></span><span>Browsing and downloads don’t reserve the P40.</span></footer>
+</main>
+<dialog id="viewer" aria-labelledby="title"><h2 id="title"></h2><p id="format"></p><div id="player"></div><p id="unsupported" hidden>This browser cannot preview the file. Download the original to play it locally.</p>
+<div class="actions"><a class="button" id="save" download>Download original</a><button autofocus id="close">Close</button></div></dialog>
+<dialog id="confirm" aria-labelledby="question">
+<form id="change"><h2 id="question"></h2><p id="description"></p><label id="renameField" hidden>Filename<input id="name" required maxlength="250" autocomplete="off"></label>
+<p id="problem" role="alert"></p><div class="actions"><button type="button" id="cancel" autofocus>Cancel</button><button type="submit" id="apply"></button></div>
+</form></dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), base='/b1/facefusion/media/';
+const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n};
+const bytes=n=>{let i=0;while(n>=1024&&i<4){i++;n/=1024}return n.toLocaleString(undefined,{maximumFractionDigits:1})+' '+['B','KiB','MiB','GiB','TiB'][i]};
+const duration=s=>[Math.floor(s/3600),Math.floor(s/60)%60,Math.floor(s)%60].slice(s<3600?1:0).map((n,i)=>String(n).padStart(i?2:1,'0')).join(':');
+const collection=x=>x.trash?'trash':x.upload?'uploads':'renders';
+const url=(op,x)=>base+op+'/'+x.id;
+const total=items=>items.reduce((sum,x)=>sum+x.bytes,0);
+const formatDate=x=>new Date(x.modified*1000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const choose=new Set(),details=new Map(),pending=new Set();
+let tab='renders',items=[],shown=[],state={},csrf='',last='',syncing=false,busy=false,operation,targets=[],revision=0;
+function reason(x){return x.protected?'Used by a queued or draft job':state.busy?'Render in progress':state.editor&&x.upload?'Editor open':''}
+function notice(msg,err=false){$('notice').className=err?'error':'';$('notice').textContent=msg}
+async function request(path,data){
+ const r=await fetch(path,{credentials:'same-origin',cache:'no-store',...(data?{method:'POST',headers:{'Content-Type':'application/json','X-B1-CSRF':csrf},body:JSON.stringify(data)}:{})});
+ if(r.status===401){location.replace('/b1/facefusion/launcher?library=1');throw Error('Sign in again.')}
+ const obj=await r.json().catch(()=>({}));
+ if(!r.ok)throw Error(typeof obj.detail==='string'?obj.detail:'Media request failed ('+r.status+').');
+ return obj;
+}
+function action(text,fn,cls=''){
+ const b=el('button',cls,text);b.type='button';b.onclick=fn;return b;
+}
+function selection(){
+ const eligible=shown.filter(x=>!reason(x));
+ $('all').checked=eligible.length>0&&eligible.every(x=>choose.has(x.id));
+ $('all').disabled=!eligible.length;
+ $('all').indeterminate=choose.size>0&&!$('all').checked;
+ $('selected').textContent=choose.size?choose.size+' selected':'';
+ $('bulk').hidden=!choose.size;$('bulkRestore').hidden=!choose.size||tab!=='trash';
+ $('bulk').textContent=tab==='trash'?'Delete permanently':'Move to bin';
+}
+function preview(x){
+ $('title').textContent=x.name;$('format').textContent=bytes(x.bytes)+' · '+formatDate(x);
+ $('unsupported').hidden=true;$('save').href=url('download',x);$('save').download=x.name;
+ const player=el(x.kind==='video'?'video':'img');player.onerror=()=>{$('unsupported').hidden=false};
+ if(x.kind==='video'){player.controls=true;player.playsInline=true;player.preload='metadata';player.autoplay=true}
+ else player.alt=x.name;
+ player.src=url('play',x);$('player').replaceChildren(player);$('viewer').showModal();
+}
+$('close').onclick=()=>$('viewer').close();
+$('viewer').onclose=()=>{const v=$('player').querySelector('video');if(v){v.pause();v.removeAttribute('src');v.load()}$('player').replaceChildren()};
+function describe(x,meta,badge){
+ const d=details.get(x.id);
+ meta.textContent=[formatDate(x),bytes(x.bytes),d&&d.width?d.width+' × '+d.height:'',x.trash?(x.upload?'Upload':'Render'):''].filter(Boolean).join(' · ');
+ badge.textContent=d&&d.duration?duration(d.duration):x.kind==='video'?'Play':'Image';
+}
+function row(x){
+ const r=el('article','row'),check=el('input'),thumb=action('',()=>preview(x),'thumb');
+ check.type='checkbox';check.checked=choose.has(x.id);check.disabled=Boolean(reason(x));check.dataset.id=x.id;
+ check.setAttribute('aria-label','Select '+x.name);check.onchange=()=>{check.checked?choose.add(x.id):choose.delete(x.id);selection()};
+ thumb.setAttribute('aria-label',(x.kind==='video'?'Play ':'View ')+x.name);
+ const img=el('img'),badge=el('span','badge');img.alt='';img.loading='lazy';img.onerror=()=>{img.hidden=true};img.src=url('thumbnail',x);thumb.append(img,badge);
+ const info=el('div','info'),meta=el('p','detail');r.dataset.id=x.id;
+ info.append(el('div','name',x.name),meta);
+ describe(x,meta,badge);
+ if(reason(x))info.append(el('p','locked',reason(x)));
+ const controls=el('div','actions'),link=el('a','button','Download');
+ link.href=url('download',x);link.download=x.name;
+ const edit=action(x.trash?'Restore':'Rename',()=>ask(x.trash?'restore':'rename',[x]));
+ const remove=action(x.trash?'Delete permanently':'Move to bin',()=>ask(x.trash?'purge':'trash',[x]),'danger');
+ remove.disabled=edit.disabled=Boolean(reason(x));
+ controls.append(link,edit,remove);r.append(check,thumb,info,controls);return r;
+}
+function render(){
+ const query=$('query').value.toLowerCase().trim(),kind=$('type').value;
+ const subset=items.filter(x=>collection(x)===tab);
+ shown=subset.filter(x=>(!kind||x.kind===kind)&&x.name.toLowerCase().includes(query));
+ const sort=$('sort').value;
+ shown.sort((a,b)=>({name:()=>a.name.localeCompare(b.name,undefined,{numeric:true}),date:()=>b.modified-a.modified,old:()=>a.modified-b.modified,size:()=>b.bytes-a.bytes,
+ duration:()=>(details.get(b.id)?.duration||0)-(details.get(a.id)?.duration||0)})[sort]()||a.id.localeCompare(b.id));
+ const valid=new Set(shown.filter(x=>!reason(x)).map(x=>x.id));
+ for(const id of choose)if(!valid.has(id))choose.delete(id);
+ $('shown').textContent=shown.length+' of '+subset.length+' · '+bytes(total(shown));
+ $('lock').textContent=state.busy?'Rendering in progress. You can browse and download. File changes are paused.':
+ state.editor&&(tab!=='renders')?'Uploads are protected while FaceFusion is open. End the editor session before changing them.':
+ tab==='trash'?'Items stay here until you restore or permanently delete them.':
+ tab==='uploads'?'Source images and target videos. Changing an upload may prevent reusing a past job.':'';
+ for(const btn of $('tabs').children){
+  btn.setAttribute('aria-pressed',String(btn.dataset.tab===tab));
+  btn.querySelector('.count').textContent=items.filter(x=>collection(x)===btn.dataset.tab).length;
+ }
+ const list=$('files');
+ list.replaceChildren(...shown.map(row));selection();
+ if(!shown.length){
+  const empty=el('div','empty');
+  empty.append(el('h2','',subset.length?'No matches':tab==='trash'?'Recycle bin is empty':tab==='uploads'?'No uploads yet':'No renders yet'),
+     el('p','',subset.length?'Try a different name or media type.':tab==='trash'?'Removed files will appear here.':'New files appear automatically when available.'));
+  list.append(empty);
+ }
+ const ticket=++revision;
+ let next=0;
+ async function populate(){
+  while(ticket===revision&&next<shown.length){
+   const x=shown[next++];
+   if(details.has(x.id)||pending.has(x.id))continue;
+   pending.add(x.id);
+   try{details.set(x.id,await request(url('metadata',x)))}catch{details.set(x.id,{})}finally{pending.delete(x.id)}
+   const node=list.querySelector('[data-id="'+x.id+'"]');
+   if(node)describe(x,node.querySelector('.detail'),node.querySelector('.badge'));
+  }
+ }
+ Promise.all([populate(),populate()]).then(()=>{if(ticket===revision&&sort==='duration'&&shown.every(x=>details.has(x.id))){
+   const ids=shown.map(x=>x.id).join();shown.sort((a,b)=>(details.get(b.id)?.duration||0)-(details.get(a.id)?.duration||0)||a.id.localeCompare(b.id));
+   if(ids!==shown.map(x=>x.id).join())render();
+ }});
+}
+function ask(op,files){
+ if(!files.length||busy)return;
+ operation=op;targets=files;
+ const titles={trash:'Move to recycle bin?',restore:'Restore files?',purge:'Permanently delete?',rename:'Rename file'};
+ const verbs={trash:'Move to bin',restore:'Restore',purge:'Delete permanently',rename:'Save name'};
+ $('question').textContent=titles[op];$('apply').textContent=verbs[op];$('apply').className=op==='purge'?'danger':'primary';
+ const hints={trash:'You can restore these files from the recycle bin.',restore:'Files will return to their original folder. Existing files will not be overwritten.',
+ purge:'This cannot be undone. Only the selected files will be removed. Separate previews and job records are not deleted.',rename:'Keep the original file extension.'};
+ $('description').textContent=(files.length===1?files[0].name:files.length+' files')+' · '+bytes(total(files))+'. '+hints[op];
+ $('problem').textContent='';$('renameField').hidden=$('name').disabled=op!=='rename';$('name').value=op==='rename'?files[0].name:'';
+ $('confirm').showModal();
+ if(op==='rename'){$('name').focus();$('name').setSelectionRange(0,files[0].name.lastIndexOf('.'))}
+}
+$('cancel').onclick=()=>$('confirm').close();
+$('confirm').oncancel=e=>{if(busy)e.preventDefault()};
+$('change').onsubmit=async e=>{
+ e.preventDefault();if(busy)return;
+ busy=true;$('apply').disabled=$('cancel').disabled=true;
+ let done=0,failed=[];
+ try{
+  for(const x of targets){
+   try{
+    await request(url(operation,x),operation==='rename'?{name:$('name').value.trim()}:{confirm:x.id});
+    choose.delete(x.id);done++;
+   }catch(e){failed.push(x.name+': '+e.message)}
+  }
+  if(failed.length&&targets.length===1){$('problem').textContent=failed[0];return}
+  $('confirm').close();
+  notice(done+' '+(done===1?'file ':'files ')+({trash:'moved to the recycle bin.',restore:'restored.',purge:'permanently deleted.',rename:'renamed.'})[operation]+
+      (failed.length?' '+failed.length+' failed. '+failed[0]:''),Boolean(failed.length));
+ }finally{
+  busy=false;$('apply').disabled=$('cancel').disabled=false;
+  await sync();
+ }
+};
+$('bulk').onclick=()=>ask(tab==='trash'?'purge':'trash',shown.filter(x=>choose.has(x.id)));
+$('bulkRestore').onclick=()=>ask('restore',shown.filter(x=>choose.has(x.id)));
+$('all').onchange=()=>{
+ choose.clear();
+ for(const input of $('files').querySelectorAll('input:not(:disabled)')){
+  input.checked=$('all').checked;if(input.checked)choose.add(input.dataset.id);
+ }
+ selection();
+};
+for(const btn of $('tabs').children)btn.onclick=()=>{
+ choose.clear();tab=btn.dataset.tab;$('query').value='';$('type').value='';notice('');render();
+};
+for(const id of ['query','sort','type'])$(id).oninput=render;
+async function sync(){
+ if(syncing||busy||document.hidden)return;
+ syncing=true;
+ try{
+  const fresh=await request(base+'list');
+  state=fresh;items=fresh.items;
+  const bytesInBin=total(items.filter(x=>x.trash));
+  $('summary').textContent=bytes(total(items)-bytesInBin)+' in renders and uploads';
+  $('space').textContent=bytes(fresh.free)+' free of '+bytes(fresh.total);
+  $('capacity').max=fresh.total;$('capacity').value=fresh.total-fresh.free;
+  $('binSize').textContent=bytes(bytesInBin)+' in recycle bin';
+  $('updated').textContent='Updated '+new Date().toLocaleTimeString()+' · Auto-refresh every 15 seconds';
+  const signature=JSON.stringify([fresh.busy,fresh.editor,items.map(x=>[x.id,x.protected])]);
+  if(signature!==last){last=signature;render()}
+ }catch(e){$('updated').textContent='Refresh failed: '+e.message+' Retrying automatically.'}
+ finally{syncing=false}
+}
+request('/auth/status').then(auth=>{
+ csrf=auth.csrf_token||'';sync();setInterval(sync,15000);document.addEventListener('visibilitychange',sync);
+}).catch(e=>notice(e.message,true));
+</script></body></html>

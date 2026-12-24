@@ -340,7 +340,7 @@ def load_settings() -> Settings:
         comfyui_prompt_idle_grace_seconds=_int("B1_COMFY_PROMPT_IDLE_GRACE_SECONDS", 5),
         pinokio_session_lease_ttl_seconds=max(30, min(300, _int("B1_PINOKIO_SESSION_LEASE_TTL_SECONDS", 120))),
         pinokio_session_heartbeat_seconds=max(5, min(60, _int("B1_PINOKIO_SESSION_HEARTBEAT_SECONDS", 20))),
-        facefusion_session_lease_ttl_seconds=max(30, min(300, _int("B1_FACEFUSION_SESSION_LEASE_TTL_SECONDS", 120))),
+        facefusion_session_lease_ttl_seconds=max(30, min(300, _int("B1_FACEFUSION_SESSION_LEASE_TTL_SECONDS", 300))),
         facefusion_session_heartbeat_seconds=max(5, min(60, _int("B1_FACEFUSION_SESSION_HEARTBEAT_SECONDS", 20))),
         talking_head_lipsync_fallback_renderer=_bool("B1_TALKING_HEAD_LIPSYNC_FALLBACK_RENDERER", False),
         model_download_runner_enabled=_bool("B1_MODEL_DOWNLOAD_RUNNER_ENABLED", True),

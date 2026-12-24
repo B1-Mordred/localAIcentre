@@ -400,6 +400,9 @@ function nativeComfyUiSummaryLine(summary?: NativeComfyUiJobSummary | null): str
 
 function jobBacking(job: MediaJob | null, workflow?: PublishedWorkflow | null): { locality: string; backend: string; label: string; className: string } {
   const runtime = (job?.runtime ?? "").toLowerCase();
+  if (runtime === "lan-p40-media" && ["text-to-video", "image-to-video"].includes(job?.operation ?? "")) {
+    return { locality: "local", backend: "ComfyUI-backed", label: "P40 / ComfyUI-backed", className: "local comfy" };
+  }
   if (runtime === "comfyui") {
     return { locality: "local", backend: "ComfyUI-backed", label: "local / ComfyUI-backed", className: "local comfy" };
   }
@@ -701,12 +704,20 @@ function JobEventTimeline({ entries }: { entries: JobTimelineEntry[] }) {
   );
 }
 
+function workflowKey(workflow: PublishedWorkflow): string {
+  return `${workflow.id}@${workflow.version}`;
+}
+
+function workflowReady(workflow: PublishedWorkflow): boolean {
+  return workflow.publishable && workflow.dependency_status?.ready === true && workflow.status === "published";
+}
+
 function DependencyPill({ workflow }: { workflow: PublishedWorkflow }) {
-  const ready = Boolean(workflow.dependency_status?.ready);
+  const ready = workflowReady(workflow);
   return (
     <span className={`status-pill ${ready ? "ready" : "blocked"}`}>
       {ready ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-      {workflow.status}
+      {ready ? "Ready" : "Blocked"}
     </span>
   );
 }
@@ -863,10 +874,10 @@ function WorkflowList({
   return (
     <div className="workflow-list">
       {workflows.map((workflow) => (
-        <button key={`${workflow.id}@${workflow.version}`} className={selectedId === workflow.id ? "selected" : ""} onClick={() => onSelect(workflow)}>
+        <button key={workflowKey(workflow)} className={selectedId === workflowKey(workflow) ? "selected" : ""} onClick={() => onSelect(workflow)}>
           {workflowIcon(workflow)}
           <span>{workflow.display_name}</span>
-          <small>{backendLabel(workflow)} / {workflow.model_alias}</small>
+          <small>v{workflow.version} · {workflowReady(workflow) ? "Ready" : "Blocked"} · {workflow.model_alias}</small>
           <small>{workflowExecutionLine(workflow)}</small>
         </button>
       ))}
@@ -950,7 +961,7 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
   const [busy, setBusy] = useState(false);
 
   const selectedWorkflow = useMemo(
-    () => workflows.find((workflow) => workflow.id === selectedId) ?? workflows[0] ?? null,
+    () => workflows.find((workflow) => workflowKey(workflow) === selectedId) ?? workflows.find(workflowReady) ?? workflows[0] ?? null,
     [selectedId, workflows]
   );
 
@@ -965,10 +976,8 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
         setWorkflows(loaded);
         setJobs(jobPayload);
         onJobsLoaded(jobPayload);
-        if (!selectedId && loaded[0]) {
-          setSelectedId(loaded[0].id);
-          setValues(initialValues(loaded[0]));
-        }
+        const first = loaded.find(workflowReady) ?? loaded[0];
+        setSelectedId((key) => loaded.some((item) => workflowKey(item) === key) ? key : first ? workflowKey(first) : "");
         setMessage("ready");
       })
       .catch((error: Error) => setMessage(error.message));
@@ -1047,7 +1056,7 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
   };
 
   const selectWorkflow = (workflow: PublishedWorkflow) => {
-    setSelectedId(workflow.id);
+    setSelectedId(workflowKey(workflow));
     setCurrentJob(null);
     setArtifacts([]);
     setEventStatus("idle");
@@ -1096,7 +1105,7 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
 
   const submitJob = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedWorkflow) return;
+    if (busy || !selectedWorkflow || !workflowReady(selectedWorkflow)) return;
     const missing = missingRequired(selectedWorkflow, values);
     if (missing.length > 0) {
       setMessage(`missing required: ${missing.map(labelFor).join(", ")}`);
@@ -1166,18 +1175,18 @@ function StudioForm({ onJobsLoaded }: { onJobsLoaded: (jobs: MediaJob[]) => void
           <h2>Workflow</h2>
           <button title="Refresh" onClick={loadStudio} disabled={busy}><RefreshCw size={16} /></button>
         </div>
-        <WorkflowList workflows={workflows} selectedId={selectedWorkflow?.id ?? ""} onSelect={selectWorkflow} />
+        <WorkflowList workflows={workflows} selectedId={selectedId} onSelect={selectWorkflow} />
       </div>
 
       <form className="formpane" onSubmit={submitJob}>
         <div className="form-header">
           <div>
             <h2>{selectedWorkflow?.display_name ?? "No workflows"}</h2>
-            <span>{selectedWorkflow ? `${backendLabel(selectedWorkflow)} / ${selectedWorkflow.model_alias}` : "registry empty"}</span>
+            <span>{selectedWorkflow ? `${backendLabel(selectedWorkflow)} / ${selectedWorkflow.model_alias} · v${selectedWorkflow.version}` : "registry empty"}</span>
           </div>
           {selectedWorkflow && <DependencyPill workflow={selectedWorkflow} />}
           <div className="actions">
-            <button type="submit" title="Run job" disabled={busy || !selectedWorkflow}><Play size={16} />Run</button>
+            <button type="submit" title="Run job" disabled={busy || !selectedWorkflow || !workflowReady(selectedWorkflow)}><Play size={16} />Run</button>
           </div>
         </div>
 

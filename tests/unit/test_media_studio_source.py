@@ -13,6 +13,22 @@ class MediaStudioSourceTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.source = MEDIA_STUDIO.read_text(encoding="utf-8")
 
+    def test_artifact_routes_reach_the_authenticated_control_plane(self) -> None:
+        caddy = (ROOT / "deploy/caddy/Caddyfile").read_text(encoding="utf-8")
+        route = next(line for line in caddy.splitlines() if "@media_api path " in line)
+        self.assertIn("/artifacts/*", route.split())
+        self.assertRegex(caddy, r"handle @media_api\s*\{\s*reverse_proxy control-plane:8000")
+
+    def test_versioned_selection_and_admission_use_the_same_workflow(self) -> None:
+        self.assertIn('`${workflow.id}@${workflow.version}`', self.source)
+        self.assertIn("workflowKey(workflow) === selectedId", self.source)
+        self.assertIn("workflow_version: selectedWorkflow.version", self.source)
+        self.assertIn("workflow.publishable && workflow.dependency_status?.ready === true", self.source)
+        self.assertIn("if (busy || !selectedWorkflow || !workflowReady(selectedWorkflow)) return;", self.source)
+        self.assertIn("disabled={busy || !selectedWorkflow || !workflowReady(selectedWorkflow)}", self.source)
+        self.assertIn('runtime === "lan-p40-media" && ["text-to-video", "image-to-video"]', self.source)
+        self.assertIn("P40 / ComfyUI-backed", self.source)
+
     def test_recovery_required_jobs_are_terminal_for_progress_and_cancel_controls(self) -> None:
         self.assertRegex(self.source, r'TERMINAL_STATES = new Set\(\[[^\]]*"recovery_required"')
         self.assertIn('disabled={!job || TERMINAL_STATES.has(job.state)}', self.source)

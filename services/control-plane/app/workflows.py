@@ -14,7 +14,7 @@ from . import artifacts as artifact_policy
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}$")
 BACKEND_POLICIES = {"comfyui-only", "non-comfy-only", "either"}
-RESOURCE_CLASSES = {"rtx3060-32gb", "rtx3060-laptop-6gb-32gb", "requires-upgrade"}
+RESOURCE_CLASSES = {"rtx3060-32gb", "rtx3060-laptop-6gb-32gb", "p40-24gb", "requires-upgrade"}
 DEPENDENCY_TYPES = {"model", "node", "runtime"}
 ROLES = {"admin", "operator", "creator", "user", "service"}
 LIMIT_KEYS = {"max_width", "max_height", "max_frames", "max_steps", "max_batch_size", "max_duration_seconds"}
@@ -324,7 +324,31 @@ def dependency_report(
             item.update(node_status)
         ready = ready and bool(item["ready"])
         dependencies.append(item)
-    return {"ready": ready, "dependencies": dependencies}
+    return check_comfy_graph(workflow.to_dict(), {"ready": ready, "dependencies": dependencies})
+
+
+def check_comfy_graph(workflow: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
+    """Apply also to older persisted readiness snapshots, without mutating them."""
+    if workflow.get("backend_policy") != "comfyui-only":
+        return status
+    graph = workflow.get("workflow_json")
+    if isinstance(graph, dict) and graph:
+        return status
+    deps = status.get("dependencies") or []
+    if not any(d.get("type") == "graph" for d in deps):
+        deps = [*deps, {"type": "graph", "id": "workflow_json", "ready": False,
+                        "status": "missing", "reason": "No executable ComfyUI graph"}]
+    return {**status, "ready": False, "dependencies": deps}
+
+
+def required_comfy_runtime(workflow: dict[str, Any]) -> str | None:
+    """A P40 graph must explicitly declare both hardware and runtime."""
+    targets = {d.get("id") for d in workflow.get("dependencies", []) if d.get("type") == "runtime"}
+    if workflow.get("resource_class") == "p40-24gb" or "lan-p40-media" in targets:
+        if workflow.get("resource_class") == "p40-24gb" and targets == {"lan-p40-media"}:
+            return "lan-p40-media"
+        return None
+    return "comfyui"
 
 
 def model_dependency_public_fields(model: dict[str, Any]) -> dict[str, Any]:
@@ -457,7 +481,8 @@ def workflow_runtime_candidates(
     runtime_policy = workflow.get("runtime_policy", "any")
     unique = sorted({runtime for runtime in candidates if RUNTIME_NAME_RE.match(runtime)})
     if backend_policy == "comfyui-only":
-        return ["comfyui"] if "comfyui" in unique else []
+        target = required_comfy_runtime(workflow)
+        return [target] if target and target in unique else []
     if backend_policy == "non-comfy-only" or runtime_policy == "non_comfy_only":
         unique = [runtime for runtime in unique if runtime != "comfyui"]
     return unique
@@ -467,7 +492,8 @@ def selected_workflow_runtime(workflow: dict[str, Any], model_dependencies: list
     if not runtime_candidates:
         return None
     if workflow.get("backend_policy") == "comfyui-only":
-        return "comfyui" if "comfyui" in runtime_candidates else None
+        target = required_comfy_runtime(workflow)
+        return target if target in runtime_candidates else None
     if workflow.get("runtime_policy") == "non_comfy_only":
         non_comfy = [runtime for runtime in runtime_candidates if runtime != "comfyui"]
         return non_comfy[0] if non_comfy else None

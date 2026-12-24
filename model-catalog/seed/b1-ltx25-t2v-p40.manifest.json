@@ -1,0 +1,95 @@
+{
+  "id": "b1-ltx25-t2v-p40",
+  "version": "20261224.1",
+  "display_name": "LTX-2.5 22B Distilled \u00b7 T2V \u00b7 Q5_K_M \u00b7 P40",
+  "description": "Private B1 video, silent H.264 MP4. 24 fps.",
+  "modality": "video",
+  "operations": [
+    "text-to-video"
+  ],
+  "source": {
+    "type": "catalog",
+    "url": "https://huggingface.co/unsloth/LTX-2.5-GGUF",
+    "revision": "ac3c540c6025903784336e99b2dc179385c4c3b7",
+    "sha256": "8bb54cb7f825ac6d6ecfd7d28dad29f21f986330558de7dc90e3c3b507ba6f60"
+  },
+  "files": [
+    {
+      "path": "comfyui/b1-p40-ltx25-comfyui/ac3c540c6025903784336e99b2dc179385c4c3b7/diffusion/diffusion_models/ltx-2.5-22b-distilled-Q5_K_M.gguf",
+      "sha256": "8bb54cb7f825ac6d6ecfd7d28dad29f21f986330558de7dc90e3c3b507ba6f60",
+      "size_bytes": 15631524224,
+      "format": "gguf",
+      "quantization": "Q5_K_M"
+    },
+    {
+      "path": "comfyui/b1-p40-ltx25-comfyui/ac3c540c6025903784336e99b2dc179385c4c3b7/diffusion/text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+      "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+      "size_bytes": 26263858182,
+      "format": "safetensors"
+    },
+    {
+      "path": "comfyui/b1-p40-ltx25-comfyui/ac3c540c6025903784336e99b2dc179385c4c3b7/diffusion/vae/ltx-2.5-audio-vae-bf16.safetensors",
+      "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+      "size_bytes": 364866540,
+      "format": "safetensors"
+    },
+    {
+      "path": "comfyui/b1-p40-ltx25-comfyui/ac3c540c6025903784336e99b2dc179385c4c3b7/diffusion/vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+      "sha256": "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d",
+      "size_bytes": 1452269922,
+      "format": "safetensors"
+    }
+  ],
+  "runtimes": [
+    "lan-p40-media"
+  ],
+  "preferred_runtime": "lan-p40-media",
+  "resource_estimate": {
+    "vram_gib": 21,
+    "ram_gib": 90,
+    "disk_gib": 40.71,
+    "max_resolution": "640x352",
+    "max_frames": 33
+  },
+  "license": {
+    "name": "LTX-2.5 and Gemma",
+    "url": "https://huggingface.co/unsloth/LTX-2.5-GGUF",
+    "acceptance_required": true,
+    "redistribution": "inference-only",
+    "attribution": "Lightricks, Google, Unsloth"
+  },
+  "aliases": [
+    "ltx25-t2v-p40"
+  ],
+  "execution_modes": [
+    "hosted-inference"
+  ],
+  "installation_status": "installed",
+  "visibility_roles": [
+    "admin",
+    "operator",
+    "creator",
+    "service"
+  ],
+  "permissions": {
+    "visible_to": [
+      "admin",
+      "operator",
+      "creator",
+      "service"
+    ],
+    "installable_by": [
+      "admin"
+    ],
+    "downloadable_by": [],
+    "inference_roles": [
+      "admin",
+      "operator",
+      "creator",
+      "service"
+    ]
+  },
+  "runtime_adapter_versions": {
+    "lan-p40-media": "p40-media-manager/v0.1.4+comfyui-v0.50.0-cu126-sm61"
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "id": "b1-wan22-t2v-p40",
+  "version": "20261224.1",
+  "display_name": "Wan 2.2 A14B LightX2V 4-step \u00b7 T2V \u00b7 Q5_K_M \u00b7 P40",
+  "description": "Private B1 video, silent H.264 MP4. 16 fps.",
+  "modality": "video",
+  "operations": [
+    "text-to-video"
+  ],
+  "source": {
+    "type": "catalog",
+    "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "revision": "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f",
+    "sha256": "fe704eb3541b09edb9cb675d58443bebccbabba0c9f5353305a6e01d9d9a2478"
+  },
+  "files": [
+    {
+      "path": "comfyui/b1-p40-wan22-t2v-comfyui/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/diffusion/diffusion_models/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf",
+      "sha256": "fe704eb3541b09edb9cb675d58443bebccbabba0c9f5353305a6e01d9d9a2478",
+      "size_bytes": 10790416896,
+      "format": "gguf",
+      "quantization": "Q5_K_M"
+    },
+    {
+      "path": "comfyui/b1-p40-wan22-t2v-comfyui/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/diffusion/diffusion_models/Wan2.2-T2V-A14B-LowNoise-Q5_K_M.gguf",
+      "sha256": "67242c61f055eb40c70fb421eb7dc1bdfde9c535f47c165fdfbf0b81b8b535dd",
+      "size_bytes": 10790416896,
+      "format": "gguf",
+      "quantization": "Q5_K_M"
+    },
+    {
+      "path": "comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+      "sha256": "698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41",
+      "size_bytes": 1226977424,
+      "format": "safetensors"
+    },
+    {
+      "path": "comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+      "sha256": "ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a",
+      "size_bytes": 1226977424,
+      "format": "safetensors"
+    },
+    {
+      "path": "comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/text_encoders/umt5_xxl_fp16.safetensors",
+      "sha256": "7b8850f1961e1cf8a77cca4c964a358d303f490833c6c087d0cff4b2f99db2af",
+      "size_bytes": 11366399385,
+      "format": "safetensors"
+    },
+    {
+      "path": "comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/vae/wan_2.1_vae.safetensors",
+      "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+      "size_bytes": 253815318,
+      "format": "safetensors"
+    }
+  ],
+  "runtimes": [
+    "lan-p40-media"
+  ],
+  "preferred_runtime": "lan-p40-media",
+  "resource_estimate": {
+    "vram_gib": 21,
+    "ram_gib": 68,
+    "disk_gib": 33.21,
+    "max_resolution": "640x352",
+    "max_frames": 33
+  },
+  "license": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "acceptance_required": true,
+    "redistribution": "inference-only",
+    "attribution": "Wan, QuantStack, LightX2V, Comfy-Org"
+  },
+  "aliases": [
+    "wan22-t2v-p40"
+  ],
+  "execution_modes": [
+    "hosted-inference"
+  ],
+  "installation_status": "installed",
+  "visibility_roles": [
+    "admin",
+    "operator",
+    "creator",
+    "service"
+  ],
+  "permissions": {
+    "visible_to": [
+      "admin",
+      "operator",
+      "creator",
+      "service"
+    ],
+    "installable_by": [
+      "admin"
+    ],
+    "downloadable_by": [],
+    "inference_roles": [
+      "admin",
+      "operator",
+      "creator",
+      "service"
+    ]
+  },
+  "runtime_adapter_versions": {
+    "lan-p40-media": "p40-media-manager/v0.1.4+comfyui-v0.50.0-cu126-sm61"
+  }
+}

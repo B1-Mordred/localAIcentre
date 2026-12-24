@@ -37,6 +37,8 @@ from websockets.exceptions import ConnectionClosed
 
 from . import admission
 from . import acceptance
+from . import comfyui_native
+from .workflows import check_comfy_graph, required_comfy_runtime
 from . import database
 from . import agent_run_lifecycle
 from . import artifact_retention
@@ -1227,7 +1229,7 @@ async def csrf_failure_response(request: Request) -> Response | None:
         return JSONResponse(status_code=403, content={"detail": "invalid browser session"})
     if pinokio_same_origin_mutation(request):
         return None
-    if facefusion_same_origin_mutation(request):
+    if not request.url.path.startswith("/b1/facefusion/media/") and facefusion_same_origin_mutation(request):
         return None
     provided = request.headers.get("X-B1-CSRF", "")
     expected = session["csrf_token"]
@@ -2929,13 +2931,24 @@ def facefusion_lease_conflict(lease: dict[str, Any] | None) -> HTTPException:
 
 
 async def prepare_facefusion_session(auth: AuthContext) -> dict[str, Any]:
+    async with facefusion_runtime_heartbeat_lock:
+        return await _start_facefusion_session(auth)
+
+
+async def _start_facefusion_session(auth: AuthContext) -> dict[str, Any]:
     validated_facefusion_worker_url()
     owner = facefusion_scheduler_owner(auth)
+    current = scheduler_lease_view(await database.get_scheduler_owner())
+    if current and current.get("active") is True and current.get("owner") == owner:
+        # A duplicate Start must not run VRAM recovery against its own render.
+        await renew_facefusion_session(current, render_only=False)
+        return await facefusion_session_public_status(auth)
     ttl = settings.facefusion_session_lease_ttl_seconds
     lease = await database.acquire_scheduler_owner(owner, ttl)
     if not lease.get("acquired"):
         raise facefusion_lease_conflict(lease)
     job = facefusion_runtime_job(owner, lease.get("lease_expires_at"))
+    job["id"] += f"_{lease['epoch']}"
     runner = runtime_control_runner(ttl)
     try:
         await runner.unload_gpu_runtimes_for_job(job)
@@ -2950,7 +2963,7 @@ async def prepare_facefusion_session(auth: AuthContext) -> dict[str, Any]:
     except Exception:
         with suppress(Exception):
             await runner.post_runtime_control(FACEFUSION_RUNTIME, "recover", runner.runtime_control_payload(job))
-        await database.release_scheduler_owner(owner)
+        await database.release_scheduler_owner(owner, expected_epoch=lease["epoch"])
         raise
     return await facefusion_session_public_status(auth)
 
@@ -2964,18 +2977,77 @@ async def touch_facefusion_session(auth: AuthContext, *, force: bool = False) ->
         now = monotonic()
         if not force and now - facefusion_runtime_heartbeat_last.get(owner, 0.0) < settings.facefusion_session_heartbeat_seconds:
             return current
-        lease = await database.acquire_scheduler_owner(owner, settings.facefusion_session_lease_ttl_seconds)
-        if not lease.get("acquired"):
-            raise facefusion_lease_conflict(lease)
-        job = facefusion_runtime_job(owner, lease.get("lease_expires_at"))
-        runner = runtime_control_runner(settings.facefusion_session_lease_ttl_seconds)
-        await runner.warm_runtime_model(job)
-        await runner.record_runtime_idle_for_job(job, {"source": "facefusion_heartbeat", "owner_hash": owner[-16:]})
-        facefusion_runtime_heartbeat_last[owner] = now
-        return scheduler_lease_view(lease) or lease
+        return await renew_facefusion_session(current, render_only=False)
+
+
+async def renew_facefusion_session(current: dict[str, Any], *, render_only: bool) -> dict[str, Any]:
+    """Called under the lifecycle lock. Never acquire or spawn from a heartbeat."""
+    owner, epoch = current["owner"], current["epoch"]
+    job = facefusion_runtime_job(owner, current["lease_expires_at"])
+    job["id"] += f"_{epoch}"
+    worker = await facefusion_worker_status()
+    if not worker or worker.get("runtime") != FACEFUSION_RUNTIME or worker.get("status") != "ok":
+        raise HTTPException(status_code=503, detail="FaceFusion supervisor unavailable")
+    render = worker.get("render")
+    if (worker.get("session") != job["id"] or worker.get("state") != "running"
+            or worker.get("desired_state") != "running" or not worker.get("pid")
+            or not isinstance(render, dict) or render.get("stalled") is not False):
+        if render_only:
+            return current
+        raise facefusion_lease_conflict(current)
+    if render_only and render.get("active") is not True:
+        # Without a browser or progress, the existing hard deadline stops the
+        # child. The GPU runner reconciles the idle state under its own lease.
+        return current
+
+    ttl = settings.facefusion_session_lease_ttl_seconds
+    lease = await database.renew_scheduler_owner(owner, ttl, expected_epoch=epoch)
+    if not lease.get("renewed"):
+        raise facefusion_lease_conflict(lease)
+    job["lease_expires_at"] = str(jsonable_encoder(lease["lease_expires_at"]))
+    runner = runtime_control_runner(ttl)
+    result = await runner.post_runtime_control(FACEFUSION_RUNTIME, "renew", runner.runtime_control_payload(job))
+    if result.get("status") != "ok" or result.get("action") != "renew":
+        raise HTTPException(status_code=503, detail="FaceFusion renewal not acknowledged")
+    await runner.record_runtime_idle_for_job(job, {
+        "source": "facefusion_render" if render_only else "facefusion_heartbeat",
+        "owner_hash": owner[-16:], "render_active": render.get("active") is True,
+    })
+    facefusion_runtime_heartbeat_last[owner] = monotonic()
+    return scheduler_lease_view(lease) or lease
+
+
+async def facefusion_render_tick() -> None:
+    async with facefusion_runtime_heartbeat_lock:
+        current = scheduler_lease_view(await database.get_scheduler_owner())
+        if not current or current.get("active") is not True:
+            facefusion_runtime_heartbeat_last.clear()
+            return
+        owner = current.get("owner") or ""
+        if not owner.startswith("facefusion-session-"):
+            return
+        if monotonic() - facefusion_runtime_heartbeat_last.get(owner, 0) < settings.facefusion_session_heartbeat_seconds / 2:
+            return
+        await renew_facefusion_session(current, render_only=True)
+
+
+async def facefusion_render_loop() -> None:
+    # Also resumes after a control-plane restart without retaining browser credentials.
+    while True:
+        try:
+            async with asyncio.timeout(15):
+                await facefusion_render_tick()
+        except Exception as exc:
+            log_event("facefusion_render_lease_check_failed", error=type(exc).__name__)
+        await asyncio.sleep(settings.facefusion_session_heartbeat_seconds)
 
 
 async def stop_facefusion_session(auth: AuthContext) -> dict[str, Any]:
+    async with facefusion_runtime_heartbeat_lock:
+        return await _stop_facefusion_session(auth)
+
+
+async def _stop_facefusion_session(auth: AuthContext) -> dict[str, Any]:
     owner = facefusion_scheduler_owner(auth)
     current = scheduler_lease_view(await database.get_scheduler_owner())
     if current and current.get("active") is True and current.get("owner") != owner:
@@ -3005,7 +3077,7 @@ async def stop_facefusion_session(auth: AuthContext) -> dict[str, Any]:
         )
     finally:
         facefusion_runtime_heartbeat_last.pop(owner, None)
-        await database.release_scheduler_owner(owner)
+        await database.release_scheduler_owner(owner, expected_epoch=lease["epoch"])
     return {"status": "stopped", "runtime": FACEFUSION_RUNTIME}
 
 
@@ -3145,14 +3217,15 @@ def facefusion_launcher_html() -> str:
 <html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
 <title>B1 FaceFusion</title><style>
 :root{color-scheme:dark;font:16px system-ui,sans-serif;background:#101218;color:#f4f5f7}body{margin:0;min-height:100vh;display:grid;place-items:center}.card{width:min(34rem,calc(100% - 2rem));background:#191d27;border:1px solid #30384a;border-radius:16px;padding:2rem;box-shadow:0 24px 60px #0008}h1{margin-top:0}p{color:#bdc5d6;line-height:1.5}label{display:block;margin:.8rem 0 .3rem}input,button{box-sizing:border-box;width:100%;padding:.75rem;border-radius:8px;border:1px solid #46516a;background:#10141d;color:#fff}button{margin-top:1rem;background:#5667f5;border:0;font-weight:700;cursor:pointer}button.secondary{background:#30384a}.hidden{display:none}.status{padding:.75rem;border-radius:8px;background:#10141d;margin:1rem 0;white-space:pre-wrap}.error{color:#ff9d9d}</style></head>
-<body><main class=\"card\"><h1>FaceFusion 3.8.3 on B1</h1><p>Administrator-only media session on the shared Tesla P40. Starting acquires B1's GPU lease; closing this page stops heartbeat renewal.</p>
+<body><main class=\"card\"><h1>FaceFusion 3.8.3 on B1</h1><p>Administrator-only session on the shared Tesla P40. Active renders keep their lease after disconnect. Stop cancels work. Without a connected client or running job the lease expires within five minutes.</p>
+<nav style="display:flex;gap:1.5rem;margin:1.5rem 0"><strong>FaceFusion</strong><a style="color:#b4c6ff" href="/b1/facefusion/library">Video Library &amp; Uploads</a></nav>
 <div id=\"status\" class=\"status\">Checking B1 session…</div>
 <form id=\"login\" class=\"hidden\"><label>Username</label><input name=\"username\" autocomplete=\"username\" required><label>Password</label><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required><button>Sign in</button></form>
 <div id=\"actions\" class=\"hidden\"><button id=\"start\">Start and open FaceFusion</button><button id=\"stop\" class=\"secondary\">Stop FaceFusion and release P40</button></div>
 <p id=\"error\" class=\"error\"></p></main><script>
 let csrf='';let active=false;const status=document.querySelector('#status'),login=document.querySelector('#login'),actions=document.querySelector('#actions'),error=document.querySelector('#error');
 async function json(url,options={}){const r=await fetch(url,{credentials:'same-origin',...options,headers:{'Content-Type':'application/json',...(csrf?{'X-B1-CSRF':csrf}:{}),...(options.headers||{})}});let body={};try{body=await r.json()}catch{}if(!r.ok)throw new Error(body.detail?.message||body.detail||('HTTP '+r.status));return body}
-async function refresh(){error.textContent='';const auth=await json('/auth/status');csrf=auth.csrf_token||'';if(!auth.authenticated){status.textContent='Sign in with a B1 administrator account.';login.classList.remove('hidden');actions.classList.add('hidden');return}if(auth.role!=='admin'){status.textContent='FaceFusion requires the B1 administrator role.';login.classList.add('hidden');actions.classList.add('hidden');return}login.classList.add('hidden');actions.classList.remove('hidden');const state=await json('/b1/facefusion/session');active=state.active;status.textContent=active?'FaceFusion is active; this session holds the P40 lease.':'FaceFusion is stopped; the P40 remains available to B1.';document.querySelector('#start').textContent=active?'Open FaceFusion':'Start and open FaceFusion'}
+async function refresh(){error.textContent='';const auth=await json('/auth/status');csrf=auth.csrf_token||'';if(!auth.authenticated){status.textContent='Sign in with a B1 administrator account.';login.classList.remove('hidden');actions.classList.add('hidden');return}if(auth.role!=='admin'){status.textContent='FaceFusion requires the B1 administrator role.';login.classList.add('hidden');actions.classList.add('hidden');return}if(new URLSearchParams(location.search).has('library')){location.replace('/b1/facefusion/library');return}login.classList.add('hidden');actions.classList.remove('hidden');const state=await json('/b1/facefusion/session');active=state.active;status.textContent=active?'FaceFusion is active; this session holds the P40 lease.':'FaceFusion is stopped; the P40 remains available to B1.';document.querySelector('#start').textContent=active?'Open FaceFusion':'Start and open FaceFusion'}
 login.addEventListener('submit',async e=>{e.preventDefault();const d=new FormData(login);try{await json('/auth/login',{method:'POST',body:JSON.stringify({username:d.get('username'),password:d.get('password')})});await refresh()}catch(x){error.textContent=x.message}});
 document.querySelector('#start').onclick=async()=>{try{if(!active)await json('/b1/facefusion/session/start',{method:'POST',body:'{}'});location.href='/'}catch(x){error.textContent=x.message}};
 document.querySelector('#stop').onclick=async()=>{try{await json('/b1/facefusion/session/stop',{method:'POST',body:'{}'});await refresh()}catch(x){error.textContent=x.message}};
@@ -3163,6 +3236,79 @@ refresh().catch(x=>error.textContent=x.message);setInterval(()=>{if(active)json(
 @app.get("/b1/facefusion/launcher", include_in_schema=False)
 async def facefusion_launcher() -> Response:
     return Response(content=facefusion_launcher_html(), media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/b1/facefusion/library", include_in_schema=False)
+async def facefusion_library(request: Request) -> Response:
+    auth = await optional_authenticate(request.headers.get("authorization"))
+    if not auth:
+        return Response(status_code=303, headers={"Location": "/b1/facefusion/launcher?library=1", "Cache-Control":"no-store"})
+    require_administrator(auth)
+    return FileResponse(Path(__file__).with_name("facefusion_library.html"), media_type="text/html",
+                        headers={"Cache-Control":"private, no-store", "X-Frame-Options":"DENY",
+                                 "Content-Security-Policy":"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
+
+
+@app.api_route("/b1/facefusion/media/{operation:path}", methods=["GET", "HEAD", "POST"], include_in_schema=False)
+async def facefusion_media(operation: str, request: Request, auth: AuthContext = Depends(authenticate)) -> Response:
+    """Fixed media operations only. Never call the session proxy or touch the P40 lease."""
+    require_administrator(auth)
+    write = request.method == "POST"
+    pattern = (r"(?:rename|trash|restore|purge)/[a-f0-9]{64}" if write
+               else r"list|(?:play|download|metadata|thumbnail)/[a-f0-9]{64}")
+    if not re.fullmatch(pattern, operation):
+        raise HTTPException(404, "Invalid media operation")
+    headers = {"Authorization": f"Bearer {settings.runtime_control_token}", "Accept-Encoding":"identity"}
+    for key in ("range", "if-range"):
+        if key in request.headers:
+            headers[key] = request.headers[key]
+    payload = None
+    if write:
+        supplied = request.headers.get("X-B1-CSRF", "")
+        if auth.session_id and (not auth.csrf_token or not hmac.compare_digest(supplied, auth.csrf_token)):
+            raise HTTPException(403, "Missing or invalid CSRF token")
+        data = bytearray()
+        async for part in request.stream():
+            if len(data) + len(part) > 4096:
+                raise HTTPException(413, "Media request too large")
+            data.extend(part)
+        try:
+            payload = json.loads(data)
+        except (ValueError, UnicodeError):
+            raise HTTPException(400, "Invalid media request") from None
+        if not isinstance(payload, dict):
+            raise HTTPException(400, "Expected a JSON object")
+    url = f"{validated_facefusion_worker_url()}/b1/media/{operation}"
+    client = httpx.AsyncClient(verify=settings.lan_facefusion_worker_tls_ca_file, trust_env=False,
+                               timeout=httpx.Timeout(30.0, connect=5.0))
+    try:
+        upstream = await client.send(client.build_request(request.method, url, json=payload, headers=headers), stream=True)
+    except httpx.HTTPError:
+        await client.aclose()
+        raise HTTPException(502, "FaceFusion media service unavailable") from None
+
+    async def close() -> None:
+        try:
+            await upstream.aclose()
+        finally:
+            await client.aclose()
+
+    async def content():
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            with anyio.CancelScope(shield=True):
+                await close()
+
+    if write and upstream.is_success:
+        await record_audit_event(auth, "facefusion.media_" + operation.split("/")[0],
+                                 target_type="media", target_id=operation.split("/")[1])
+    allowed = {"accept-ranges", "content-type", "content-length", "content-range", "content-disposition", "etag"}
+    response_headers = {k:v for k,v in upstream.headers.items() if k.lower() in allowed}
+    response_headers.update({"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff",
+                             "Content-Security-Policy":"default-src 'none'; sandbox", "Cross-Origin-Resource-Policy":"same-origin"})
+    return StreamingResponse(content(), status_code=upstream.status_code, headers=response_headers, background=BackgroundTask(close))
 
 
 @app.get("/b1/facefusion/session")
@@ -3758,7 +3904,7 @@ def workflow_test_result(workflow: dict[str, Any], payload: WorkflowTestRequest)
 
 def public_workflow(row: dict[str, Any]) -> dict[str, Any]:
     manifest = dict(row["manifest"])
-    dependency_status = row["dependency_status"]
+    dependency_status = check_comfy_graph(manifest, row["dependency_status"])
     return jsonable_encoder(
         {
             **manifest,
@@ -3796,18 +3942,35 @@ async def enforce_workflow_backed_media_job(auth: AuthContext, payload: MediaJob
                 "dependency_status": workflow.get("dependency_status"),
             },
         )
+    validate_and_stage_workflow_inputs(auth, workflow, payload)
+    return workflow
+
+
+def validate_and_stage_workflow_inputs(auth: AuthContext, workflow: dict[str, Any], payload: MediaJobCreate) -> None:
+    params = payload.input.get("parameters")
+    specs = comfyui_native.workflow_comfyui_staged_upload_specs(workflow)
+    if isinstance(params, dict):
+        for field in specs:
+            value = params.get(field)
+            if isinstance(value, dict) or (isinstance(value, str) and value.startswith("upload_")):
+                mime = workflow["input_schema"]["properties"][field].get("contentMediaType")
+                params[field] = private_upload_reference(auth, value, field, {mime} if mime else {"image/png", "image/jpeg", "image/webp", "video/mp4"})
     try:
         validate_workflow_job_request(workflow, payload.model_dump(), max_staged_media_bytes=settings.upload_max_bytes)
     except WorkflowError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return workflow
+    # Native LoadImage/LoadVideo take server-side filenames, not inline bytes.
+    for field in specs:
+        if isinstance(params.get(field), str):
+            mime = workflow["input_schema"]["properties"][field].get("contentMediaType")
+            params[field] = stage_media_input(auth, field_name=field, content=base64.b64decode(params[field], validate=True), declared_mime_type=mime)
 
 
 def enforce_workflow_backend_policy(workflow: dict[str, Any] | None, resolution: RuntimeResolution) -> None:
     if workflow is None:
         return
     backend_policy = workflow.get("backend_policy")
-    if backend_policy == "comfyui-only" and resolution.runtime != "comfyui":
+    if backend_policy == "comfyui-only" and resolution.runtime != required_comfy_runtime(workflow):
         raise HTTPException(
             status_code=422,
             detail={
@@ -4504,10 +4667,15 @@ async def attach_default_comfyui_workflow_if_needed(
     payload: MediaJobCreate,
     resolution: RuntimeResolution,
 ) -> tuple[MediaJobCreate, dict[str, Any] | None]:
-    if resolution.runtime != "comfyui" or media_job_has_workflow_or_native_comfyui_input(payload):
+    p40_video = resolution.runtime == "lan-p40-media" and payload.modality == "video" and not is_talking_head_lipsync_request(payload)
+    if p40_video and media_job_has_workflow_or_native_comfyui_input(payload):
+        raise HTTPException(status_code=422, detail="P40 video requires an approved workflow, not a native graph")
+    if not p40_video and (resolution.runtime != "comfyui" or media_job_has_workflow_or_native_comfyui_input(payload)):
         return payload, None
     workflow = await default_comfyui_workflow_for_media_job(auth, payload)
     if workflow is None:
+        if p40_video:
+            raise HTTPException(status_code=424, detail="No approved P40 video workflow is ready")
         return payload, None
     workflow_payload = MediaJobCreate(
         modality=str(workflow["modality"]),
@@ -4521,10 +4689,7 @@ async def attach_default_comfyui_workflow_if_needed(
             "parameters": managed_media_parameters_for_workflow(workflow, payload.input),
         },
     )
-    try:
-        validate_workflow_job_request(workflow, workflow_payload.model_dump(), max_staged_media_bytes=settings.upload_max_bytes)
-    except WorkflowError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    validate_and_stage_workflow_inputs(auth, workflow, workflow_payload)
     return workflow_payload, workflow
 
 
@@ -5149,6 +5314,8 @@ async def operate_agent_run(resolution, auth, run_id, operation, acquisition_id,
             keepalive=lambda: keepalive_agent_runtime(resolution),
             drain=lambda: await_with_inference_lease_renewal(owner, "agent-run-drain", drain_agent_runtime(resolution)),
             idle=lambda: mark_sync_gpu_runtime_idle(resolution, "agent-run-release"),
+            abort_prepare=lambda: await_with_inference_lease_renewal(owner, "agent-run-abort-prepare",
+                cancel_sync_gpu_runtime(resolution, "agent-run-abort-prepare")),
         )
     except agent_run_lifecycle.LeaseConflict as exc:
         raise HTTPException(status_code=409, detail={"type": exc.code, "message": exc.code,
@@ -6313,8 +6480,7 @@ def strip_b1_chat_fields(payload: dict[str, Any], *, preserve_client_tools: bool
         cleaned.pop("tools", None)
         cleaned.pop("tool_choice", None)
         cleaned.pop("parallel_tool_calls", None)
-    # The resolved GPT-OSS effort is restored after generic B1 fields are
-    # removed so only that model family receives this runtime parameter.
+    # Restore effort only through a model-specific policy after resolution.
     cleaned.pop("reasoning_effort", None)
     cleaned.pop("reasoning", None)
     cleaned["messages"] = normalize_open_webui_chat_messages(cleaned.get("messages"))
@@ -6561,6 +6727,27 @@ def inject_deepseek_quality_policy(
     for key, value in DEEPSEEK_QUALITY_SAMPLING_DEFAULTS.items():
         updated.setdefault(key, value)
     return updated
+
+
+def inject_qwen4_effort(
+    runtime_payload: dict[str, Any],
+    request: ChatCompletionRequest,
+    resolution: RuntimeResolution,
+) -> dict[str, Any]:
+    """Keep the native template setting across B1 tool-loop re-sanitization."""
+    if (resolution.public_alias != "qwen4-35b-a3b-q5-eval"
+            or resolution.model_id != "b1-unsloth-qwen4-35b-a3b-udq5km-eval"
+            or request.reasoning_effort is None):
+        return runtime_payload
+    kwargs = runtime_payload.get("chat_template_kwargs", {})
+    if not isinstance(kwargs, dict):
+        raise HTTPException(status_code=422, detail="chat_template_kwargs must be an object")
+    if "reasoning_effort" in kwargs or kwargs.get("enable_thinking") is False:
+        return runtime_payload
+    native = {"max": "xhigh", "high": "high", "medium": "high", "low": "low"}
+    return {**runtime_payload, "chat_template_kwargs": {
+        **kwargs, "reasoning_effort": native[request.reasoning_effort],
+    }}
 
 
 def inject_laguna_quality_policy(
@@ -8716,6 +8903,8 @@ async def startup() -> None:
     job_runners = []
     job_runner_tasks = []
     job_runner_tasks.append(asyncio.create_task(benchmark_retention_loop(), name="b1-benchmark-retention"))
+    if settings_for_startup.lan_facefusion_worker_url and settings_for_startup.gpu_job_runner_enabled:
+        job_runner_tasks.append(asyncio.create_task(facefusion_render_loop(), name="b1-facefusion-render-lease"))
     comfyui_native_prompt_resume = await resume_comfyui_native_prompt_trackers()
     if settings_for_startup.job_runner_enabled:
         cpu_runner = CpuJobRunner(
@@ -17057,6 +17246,7 @@ async def admin_model_tool_definition_delete(name: str, authorization: str | Non
 @app.put("/v1/agent-runs/{id}/lease")
 async def agent_run_lease_put(
     payload: AgentRunLeaseRequest,
+    request: Request = None,
     run_id: str = ApiPath(alias="id"),
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
@@ -17077,8 +17267,14 @@ async def agent_run_lease_put(
     if not resolution.requires_gpu:
         raise HTTPException(status_code=422, detail="agent-run leases apply only to managed GPU models")
     await require_gpu_scheduler_admission(resolution, auth.subject_id)
-    return await operate_agent_run(resolution, auth, normalized_run_id, payload.operation,
-                                   payload.acquisition_id, payload.generation)
+    operation = operate_agent_run(resolution, auth, normalized_run_id, payload.operation,
+                                  payload.acquisition_id, payload.generation)
+    if request is None:  # internal/direct callers; ASGI injects the real Request
+        return await operation
+    try:
+        return await agent_run_lifecycle.until_disconnect(operation, request.is_disconnected)
+    except agent_run_lifecycle.ClientDisconnected:
+        raise HTTPException(status_code=499, detail="agent-run lease request disconnected") from None
 
 
 @app.delete("/v1/agent-runs/{id}/lease")
@@ -17196,6 +17392,7 @@ async def _chat_completions(payload, authorization, agent_conversation, agent_ru
     runtime_payload = inject_gpt_oss_reasoning_effort(runtime_payload, await gpt_oss_reasoning_effort(payload, resolution))
     runtime_payload = inject_deepseek_quality_policy(runtime_payload, payload, resolution)
     runtime_payload = inject_laguna_quality_policy(runtime_payload, payload, resolution)
+    runtime_payload = inject_qwen4_effort(runtime_payload, payload, resolution)
     requested_tools, tool_registry = await requested_b1_model_tools(payload, auth)
     if open_webui_web_tools:
         # OpenWebUI owns the streaming-native continuation for its built-in web
@@ -17715,6 +17912,9 @@ async def media_job_create(
     if workflow is None:
         payload, workflow = await attach_default_comfyui_workflow_if_needed(auth, payload, resolution)
     enforce_workflow_backend_policy(workflow, resolution)
+    if resolution.runtime == "lan-p40-media" and payload.modality == "video" and not is_talking_head_lipsync_request(payload):
+        if not workflow or workflow.get("backend_policy") != "comfyui-only" or set(payload.input) - {"workflow_id", "workflow_version", "parameters"}:
+            raise HTTPException(status_code=422, detail="Only approved P40 video workflow parameters are accepted")
     if payload.modality == "tts" and payload.operation in {"speech", "text-to-speech", "tts"}:
         payload, _ = await attach_default_voice_profile_if_needed(auth, payload, resolution)
     job_owner = auth.subject_id

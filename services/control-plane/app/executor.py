@@ -849,6 +849,73 @@ class GpuJobRunner:
         details["hook"] = self.compact_hook_result(forced)
         return forced, details
 
+    @staticmethod
+    def p40_runtime_empty(runtime: str, metrics: dict[str, Any]) -> bool:
+        if metrics.get("runtime") != runtime or metrics.get("action") != "metrics":
+            return False
+        work = metrics.get("work")
+        child = metrics.get("laguna") if runtime == "lan-localai-worker" else work
+        for section in (work, child):
+            if not isinstance(section, dict):
+                return False
+            for key in ("active_requests", "queued_requests"):
+                if type(section.get(key)) is not int or section[key] != 0:
+                    return False
+            if any(section.get(k) is not None for k in ("active_model", "active_job_id", "child_pid")):
+                return False
+            if "loaded" in section and section["loaded"] is not False:
+                return False
+        return child.get("loaded") is False and all(k in child for k in ("active_model", "active_job_id", "child_pid"))
+
+    async def failed_p40_load_release(
+        self, runtime: str, target: str, state: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        # A failed load is not proof of release. Only reconcile a router with
+        # lost NVML under the existing switch lease, using a second GPU observer.
+        if not state or state.get("status") != "load_failed" or state.get("stage") != "loading":
+            return None
+        # The Qwen dispatcher reports a selected backend, not every child.
+        # It can observe global GPU memory, but cannot prove all its children idle.
+        if runtime == "lan-localai-worker":
+            if not str(state.get("active_model")).startswith("b1-poolside-laguna-"):
+                return None
+        elif runtime != "lan-deepseek-worker":
+            return None
+        if not self.runtime_control_token or target not in {"lan-localai-worker", "lan-deepseek-worker", "lan-qwen-worker"}:
+            return None
+        source_url = urlsplit(self.runtime_urls.get(runtime, ""))
+        peer_url = urlsplit(self.runtime_urls.get(target, ""))
+        if (source_url.scheme != "https" or not source_url.hostname or peer_url.scheme != "https"
+                or source_url.netloc != peer_url.netloc or source_url.path == peer_url.path):
+            return None
+
+        async def empty_without_nvml() -> bool:
+            metrics = await self.runtime_metrics(runtime) or {}
+            gpu = metrics.get("gpu")
+            return (metrics.get("status") == "degraded" and isinstance(gpu, dict)
+                    and gpu.get("available") is False and gpu.get("devices") == []
+                    and self.p40_runtime_empty(runtime, metrics))
+
+        if not await empty_without_nvml():
+            return None
+        peer = await self.runtime_metrics(target) or {}
+        gpu = peer.get("gpu")
+        if peer.get("status") != "ok" or not self.p40_runtime_empty(target, peer):
+            return None
+        if not isinstance(gpu, dict) or gpu.get("available") is not True:
+            return None
+        devices = gpu.get("devices")
+        if not isinstance(devices, list) or len(devices) != 1 or not isinstance(devices[0], dict):
+            return None
+        device = devices[0]
+        used = device.get("memory_used_mib")
+        limit = min(256, self.reserve_vram_mib)
+        if device.get("name") != "Tesla P40" or type(used) is not int or not 0 <= used <= limit:
+            return None
+        if not await empty_without_nvml():
+            return None
+        return {"status": "ok", "source_runtime": target, "memory_used_mib": used, "reserve_mib": limit}
+
     async def unload_other_gpu_runtimes(self, job: dict[str, Any]) -> list[dict[str, Any] | None]:
         target_runtime = gpu_runtime_for_job(job)
         if target_runtime not in GPU_RUNTIMES:
@@ -866,7 +933,12 @@ class GpuJobRunner:
             # Missing state remains fail-closed and is still probed/unloaded.
             if state is not None and not self.runtime_state_has_active_model(state):
                 continue
-            result, details = await self.graceful_or_forced_unload_runtime(runtime, target_runtime, job, state)
+            verified = await self.failed_p40_load_release(runtime, target_runtime, state)
+            if verified:
+                result = {"runtime": runtime, "status": "ok", "action": "unload", "reason": "failed_load_verified_idle"}
+                details = {"target_runtime": target_runtime, "vram_verification": verified, "hook": result}
+            else:
+                result, details = await self.graceful_or_forced_unload_runtime(runtime, target_runtime, job, state)
             await self.record_runtime_state_for_job(
                 runtime,
                 self.runtime_hook_state_status("unload", result),
@@ -3229,6 +3301,7 @@ class GpuJobRunner:
         cancelled, prompt_id = await self.await_cancellable_runtime_call(job, self.submit_comfyui_prompt(job, payload))
         if cancelled:
             return
+        job["native_prompt_id"] = prompt_id
         await database.update_job(
             job["id"],
             state=JobState.RUNNING.value,
@@ -3241,6 +3314,8 @@ class GpuJobRunner:
             current = await database.get_job(job["id"])
             if current and current["state"] == JobState.CANCELLED.value:
                 return
+            if self.media_runtime_is_remote(job) and job.get("modality") == "video":
+                await self.interrupt_owned_video(job)
             await database.update_job(
                 job["id"],
                 state=JobState.RECOVERY_REQUIRED.value,
@@ -3647,8 +3722,65 @@ class GpuJobRunner:
             return await self.unload_expired_idle_runtime()
         if await self.interactive_waiter_pending():
             return False
+        if self.media_runtime_is_remote(job) and job.get("modality") == "video" and not self.is_talking_head_lipsync_job(job):
+            return await self.run_leased_video(job)
         if not await self.acquire_gpu_lease():
             return False
+        try:
+            return await self.run_claimed_job(job)
+        finally:
+            await self.release_gpu_lease()
+
+    async def run_leased_video(self, job: dict[str, Any]) -> bool:
+        """Bound ownership to this acquisition, including preparation and artifact ingest."""
+        lease = await database.acquire_scheduler_owner(self.lease_owner, self.lease_ttl_seconds)
+        if not lease.get("acquired"):
+            return False
+        epoch = int(lease["epoch"])
+        task = asyncio.create_task(self.run_claimed_job(job))
+        try:
+            interval = min(60, self.lease_ttl_seconds / 3)
+            while not task.done():
+                done, _ = await asyncio.wait({task}, timeout=interval)
+                if done:
+                    break
+                try:
+                    renewed = await asyncio.wait_for(
+                        database.renew_scheduler_owner(self.lease_owner, self.lease_ttl_seconds, expected_epoch=epoch),
+                        timeout=interval,
+                    )
+                    if renewed.get("renewed"):
+                        continue
+                except Exception:
+                    pass  # An unverifiable lease cannot authorize any more work.
+                if task.done():
+                    break
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await self.interrupt_owned_video(job)
+                await database.update_job(job["id"], state=JobState.RECOVERY_REQUIRED.value,
+                                          stage="video_lease_lost", failure_category="video_lease_lost",
+                                          failure_message="P40 video lease renewal failed; inspect before retrying")
+                return True
+            return await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await self.interrupt_owned_video(job)
+            await database.release_scheduler_owner(self.lease_owner, expected_epoch=epoch)
+
+    async def interrupt_owned_video(self, job: dict[str, Any]) -> None:
+        # Never send a global interrupt or unload after ownership changes.
+        prompt = job.get("native_prompt_id")
+        if not prompt:
+            return
+        with suppress(httpx.HTTPError):
+            async with httpx.AsyncClient(timeout=10, **self.media_runtime_client_kwargs(job)) as client:
+                await client.post(f"{self.comfyui_url_for_job(job)}/interrupt",
+                                  headers=self.media_runtime_headers(job), json={"prompt_id": prompt})
+
+    async def run_claimed_job(self, job: dict[str, Any]) -> bool:
         load_started: float | None = None
         run_started: float | None = None
         runtime_prepared = False
@@ -3825,7 +3957,7 @@ class GpuJobRunner:
                 **failure_update,
             )
         finally:
-            if runtime_prepared:
+            if runtime_prepared and not asyncio.current_task().cancelling():
                 with suppress(Exception):
                     await self.record_runtime_idle_for_job(
                         job,
@@ -3833,7 +3965,6 @@ class GpuJobRunner:
                             "last_state": str((await database.get_job(job["id"]) or job).get("state") or ""),
                         },
                     )
-            await self.release_gpu_lease()
         return True
 
     async def run_forever(self) -> None:

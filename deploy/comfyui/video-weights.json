@@ -1,0 +1,119 @@
+{
+  "scope": "private B1",
+  "accepted_by": "operator",
+  "accepted_at": "2026-12-24",
+  "models": {
+    "b1-p40-ltx25-comfyui": {
+      "repo": "unsloth/LTX-2.5-GGUF",
+      "revision": "ac3c540c6025903784336e99b2dc179385c4c3b7",
+      "files": [
+        {
+          "source": "distilled/ltx-2.5-22b-distilled-Q5_K_M.gguf",
+          "size_bytes": 15631524224,
+          "sha256": "8bb54cb7f825ac6d6ecfd7d28dad29f21f986330558de7dc90e3c3b507ba6f60",
+          "path": "diffusion/diffusion_models/ltx-2.5-22b-distilled-Q5_K_M.gguf"
+        },
+        {
+          "source": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+          "size_bytes": 26263858182,
+          "sha256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+          "path": "diffusion/text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
+        },
+        {
+          "source": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+          "size_bytes": 364866540,
+          "sha256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+          "path": "diffusion/vae/ltx-2.5-audio-vae-bf16.safetensors"
+        },
+        {
+          "source": "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+          "size_bytes": 1452269922,
+          "sha256": "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d",
+          "path": "diffusion/vae/ltx-2.5-video-vae-conv-bf16.safetensors"
+        }
+      ],
+      "license": "LTX-2.5 and Gemma"
+    },
+    "b1-p40-wan22-t2v-comfyui": {
+      "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+      "revision": "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f",
+      "files": [
+        {
+          "source": "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf",
+          "size_bytes": 10790416896,
+          "sha256": "fe704eb3541b09edb9cb675d58443bebccbabba0c9f5353305a6e01d9d9a2478",
+          "path": "diffusion/diffusion_models/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf"
+        },
+        {
+          "source": "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q5_K_M.gguf",
+          "size_bytes": 10790416896,
+          "sha256": "67242c61f055eb40c70fb421eb7dc1bdfde9c535f47c165fdfbf0b81b8b535dd",
+          "path": "diffusion/diffusion_models/Wan2.2-T2V-A14B-LowNoise-Q5_K_M.gguf"
+        }
+      ],
+      "license": "Apache-2.0"
+    },
+    "b1-p40-wan22-aux-comfyui": {
+      "repo": "Comfy-Org/Wan-2.2",
+      "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+      "files": [
+        {
+          "source": "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+          "size_bytes": 1226977424,
+          "sha256": "d176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e",
+          "path": "diffusion/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"
+        },
+        {
+          "source": "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+          "size_bytes": 1226977424,
+          "sha256": "024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9",
+          "path": "diffusion/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
+        },
+        {
+          "source": "split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "size_bytes": 1226977424,
+          "sha256": "698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41",
+          "path": "diffusion/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors"
+        },
+        {
+          "source": "split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "size_bytes": 1226977424,
+          "sha256": "ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a",
+          "path": "diffusion/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors"
+        },
+        {
+          "source": "split_files/text_encoders/umt5_xxl_fp16.safetensors",
+          "size_bytes": 11366399385,
+          "sha256": "7b8850f1961e1cf8a77cca4c964a358d303f490833c6c087d0cff4b2f99db2af",
+          "path": "diffusion/text_encoders/umt5_xxl_fp16.safetensors"
+        },
+        {
+          "source": "split_files/vae/wan_2.1_vae.safetensors",
+          "size_bytes": 253815318,
+          "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+          "path": "diffusion/vae/wan_2.1_vae.safetensors"
+        }
+      ],
+      "license": "Apache-2.0"
+    },
+    "b1-p40-wan22-i2v-comfyui": {
+      "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+      "revision": "6c6717459277b9cd1f72579d78a0fd62a79e57dc",
+      "files": [
+        {
+          "source": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf",
+          "size_bytes": 10792055296,
+          "sha256": "163e9e5ae7ff83a4598d55242c767384be8909749dc07240d388a24838e8bac6",
+          "path": "diffusion/diffusion_models/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf"
+        },
+        {
+          "source": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf",
+          "size_bytes": 10792055296,
+          "sha256": "c5affcba15576959fa6d63c18261275b6407c3edd5ad3d8ab1c420e96f9d05d0",
+          "path": "diffusion/diffusion_models/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"
+        }
+      ],
+      "license": "Apache-2.0"
+    }
+  }
+}
