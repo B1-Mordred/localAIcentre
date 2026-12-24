@@ -6,6 +6,7 @@ import sys
 import unittest
 from contextlib import suppress
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -236,7 +237,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         self.assertEqual(payload["reasoning_effort"], "high")
         self.assertEqual(payload["messages"], [{"role": "user", "content": "solve it"}])
 
-    def test_deepseek_quality_defaults_to_quality_budget_and_clean_sampling(self) -> None:
+    def test_deepseek_quality_defaults_to_unbounded_reasoning_and_clean_sampling(self) -> None:
         request = main.ChatCompletionRequest(model="deepseek-quality")
         payload = main.inject_deepseek_quality_policy(
             {"messages": [{"role": "user", "content": "solve it"}]},
@@ -244,7 +245,7 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
             self.deepseek_quality_resolution(),
         )
 
-        self.assertEqual(payload["reasoning_budget_tokens"], 4096)
+        self.assertNotIn("reasoning_budget_tokens", payload)
         for key, value in main.DEEPSEEK_QUALITY_SAMPLING_DEFAULTS.items():
             self.assertEqual(payload[key], value)
 
@@ -255,6 +256,42 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 request = main.ChatCompletionRequest(model="deepseek-quality", reasoning=level)
                 payload = main.inject_deepseek_quality_policy({}, request, resolution)
                 self.assertEqual(payload["reasoning_budget_tokens"], expected)
+
+    def test_deepseek_reasoning_effort_does_not_create_a_numeric_budget(self) -> None:
+        resolution = self.deepseek_quality_resolution()
+
+        maximum = main.inject_deepseek_quality_policy(
+            {},
+            main.ChatCompletionRequest(model="deepseek-quality", reasoning_effort="max"),
+            resolution,
+        )
+        high = main.inject_deepseek_quality_policy(
+            {},
+            main.ChatCompletionRequest(model="deepseek-quality", reasoning_effort="high"),
+            resolution,
+        )
+        named = main.inject_deepseek_quality_policy(
+            {},
+            main.ChatCompletionRequest(model="deepseek-quality", reasoning="quality", reasoning_effort="max"),
+            resolution,
+        )
+        raw = main.inject_deepseek_quality_policy(
+            {"reasoning_budget_tokens": 384},
+            main.ChatCompletionRequest(model="deepseek-quality", reasoning_effort="max"),
+            resolution,
+        )
+
+        self.assertNotIn("reasoning_budget_tokens", maximum)
+        self.assertNotIn("reasoning_budget_tokens", high)
+        self.assertEqual(named["reasoning_budget_tokens"], 4096)
+        self.assertEqual(raw["reasoning_budget_tokens"], 384)
+
+    def test_reasoning_effort_max_is_left_unchanged_for_other_aliases(self) -> None:
+        request = main.ChatCompletionRequest(model="deepseek-main", reasoning_effort="max")
+        resolution = replace(self.deepseek_quality_resolution(), public_alias="deepseek-main")
+
+        payload = {"reasoning_effort": "max"}
+        self.assertIs(main.inject_deepseek_quality_policy(payload, request, resolution), payload)
 
     def test_deepseek_quality_preserves_explicit_sampling_and_numeric_compatibility(self) -> None:
         request = main.ChatCompletionRequest(model="deepseek-quality", reasoning="deep")
@@ -282,7 +319,11 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
     def test_deepseek_quality_rejects_invalid_or_conflicting_numeric_budgets(self) -> None:
         request = main.ChatCompletionRequest(model="deepseek-quality")
         resolution = self.deepseek_quality_resolution()
-        for raw in (-1, 8193, True, 1.5, "4096"):
+        accepted = main.inject_deepseek_quality_policy(
+            {"reasoning_budget_tokens": -1}, request, resolution
+        )
+        self.assertEqual(accepted["reasoning_budget_tokens"], -1)
+        for raw in (-2, 8193, True, 1.5, "4096"):
             with self.subTest(raw=raw), self.assertRaises(main.HTTPException) as caught:
                 main.inject_deepseek_quality_policy({"reasoning_budget_tokens": raw}, request, resolution)
             self.assertEqual(caught.exception.status_code, 422)
@@ -300,6 +341,29 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
         resolution = replace(resolution, public_alias="deepseek-main")
 
         self.assertIs(main.inject_deepseek_quality_policy(payload, request, resolution), payload)
+
+    def test_laguna_quality_defaults_preserve_overrides_and_expose_safe_metadata(self) -> None:
+        request = main.ChatCompletionRequest(model="laguna-s-quality")
+        resolution = replace(self.deepseek_quality_resolution(), public_alias="laguna-s-quality")
+        payload = main.inject_laguna_quality_policy({"temperature": 0.7, "messages": []}, request, resolution)
+        self.assertEqual(payload["temperature"], 0.7)
+        self.assertEqual(payload["top_k"], 20)
+        self.assertEqual(payload["top_p"], 1.0)
+        metadata = main.laguna_quality_policy_metadata(payload, request, resolution)
+        self.assertEqual(metadata["reasoning_effort"], None)
+        self.assertEqual(metadata["sampling"]["temperature"], 0.7)
+        self.assertNotIn("messages", metadata)
+
+    def test_laguna_quality_rejects_invalid_sampling_without_affecting_other_aliases(self) -> None:
+        request = main.ChatCompletionRequest(model="laguna-s-quality")
+        resolution = replace(self.deepseek_quality_resolution(), public_alias="laguna-s-quality")
+        for invalid in ({"top_k": 1.5}, {"top_p": 1.1}, {"temperature": True}, {"xtc_probability": -0.1}):
+            with self.subTest(invalid=invalid), self.assertRaises(main.HTTPException) as caught:
+                main.inject_laguna_quality_policy(invalid, request, resolution)
+            self.assertEqual(caught.exception.status_code, 422)
+        other = replace(resolution, public_alias="laguna-s-fast")
+        original = {"top_p": 2.0}
+        self.assertIs(main.inject_laguna_quality_policy(original, request, other), original)
 
     def test_agent_transcript_is_bounded_and_keeps_structured_tool_history(self) -> None:
         messages = [
@@ -697,6 +761,43 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
             ],
         )
 
+    def test_runtime_prepare_transport_failure_is_exposed_as_retryable(self) -> None:
+        class FakeAdapter:
+            def openai_payload(self, payload: dict[str, Any], _resolution: Any) -> dict[str, Any]:
+                return payload
+
+        async def acquire_inference_lease(*_args: Any, **_kwargs: Any) -> str:
+            return "lease_chat"
+
+        async def prepare_sync_gpu_runtime(*_args: Any, **_kwargs: Any) -> bool:
+            raise main.RuntimePreparationError(
+                "lan-deepseek-worker runtime load hook returned HTTP 503",
+                retryable=True,
+            )
+
+        async def release_inference_lease(_owner: str | None) -> None:
+            return None
+
+        self.patch_attr("openai_runtime_adapter", lambda _resolution: FakeAdapter())
+        self.patch_attr("acquire_inference_lease", acquire_inference_lease)
+        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr("release_inference_lease", release_inference_lease)
+
+        with self.assertRaises(main.HTTPException) as caught:
+            asyncio.run(
+                main.call_openai_runtime_stream(
+                    "/v1/chat/completions",
+                    {"model": "chat-default", "messages": [], "stream": True},
+                    self.lan_worker_resolution(),
+                    "chat",
+                )
+            )
+
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(caught.exception.detail["type"], "runtime_prepare_failed")
+        self.assertTrue(caught.exception.detail["retryable"])
+        self.assertEqual(caught.exception.headers["Retry-After"], "1")
+
     def test_openai_streaming_response_background_releases_unconsumed_lease(self) -> None:
         calls: list[dict[str, Any]] = []
 
@@ -756,6 +857,486 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
                 {"lease": "release", "owner": "lease_chat"},
             ],
         )
+
+    def test_completed_stream_closes_and_releases_before_split_done_event(self) -> None:
+        calls: list[Any] = []
+
+        class FakeResponse:
+            status_code = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args: Any) -> None:
+                calls.append("upstream-closed")
+
+            async def aiter_bytes(self):
+                yield b'data: {"choices":[{"delta":{"content":"ready"}}]}\n\nda'
+                yield b'ta: [DONE]\n\n'
+
+        class FakeClient:
+            def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args: Any) -> None:
+                return None
+
+            def stream(self, *_args: Any, **_kwargs: Any) -> FakeResponse:
+                return FakeResponse()
+
+        class FakeAdapter:
+            def openai_payload(self, payload: dict[str, Any], _resolution: Any) -> dict[str, Any]:
+                return payload
+
+            def openai_url(self, path: str) -> str:
+                return f"http://worker.test{path}"
+
+            def request_headers(self) -> dict[str, str]:
+                return {}
+
+            def httpx_client_kwargs(self) -> dict[str, Any]:
+                return {}
+
+        async def acquire_inference_lease(*_args: Any, **_kwargs: Any) -> str:
+            calls.append("acquire")
+            return "lease_chat"
+
+        async def prepare_sync_gpu_runtime(*_args: Any, **_kwargs: Any) -> bool:
+            calls.append("prepare")
+            return True
+
+        async def mark_sync_gpu_runtime_idle(*_args: Any, **_kwargs: Any) -> None:
+            calls.append("idle")
+
+        async def release_inference_lease(_owner: str | None) -> None:
+            calls.append("release")
+
+        self.patch_attr("openai_runtime_adapter", lambda _resolution: FakeAdapter())
+        self.patch_attr("acquire_inference_lease", acquire_inference_lease)
+        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
+        self.patch_attr("release_inference_lease", release_inference_lease)
+        self.patch_attr("httpx", type("FakeHttpx", (), {"AsyncClient": FakeClient, "HTTPError": main.httpx.HTTPError}))
+
+        async def exercise() -> bytes:
+            response = await main.call_openai_runtime_stream(
+                "/v1/chat/completions",
+                {"model": "chat-default", "messages": [], "stream": True},
+                self.lan_worker_resolution(),
+                "chat",
+            )
+            iterator = response.body_iterator
+            first = await anext(iterator)
+            self.assertEqual(calls, ["acquire", "prepare"])
+            second = await anext(iterator)
+            self.assertEqual(calls, ["acquire", "prepare", "upstream-closed", "idle", "release"])
+            remainder = [chunk async for chunk in iterator]
+            return b"".join(chunk.encode() if isinstance(chunk, str) else chunk for chunk in [first, second, *remainder])
+
+        output = asyncio.run(exercise())
+
+        self.assertIn(b"data: [DONE]\n\n", output)
+        self.assertEqual(calls.count("release"), 1)
+
+    def test_sse_done_detection_requires_a_terminal_event_line(self) -> None:
+        seen, tail = main.openai_sse_done_event_seen(
+            b"",
+            b'data: {"choices":[{"delta":{"content":"data: [DONE]"}}]}\n\n',
+        )
+        self.assertFalse(seen)
+        seen, tail = main.openai_sse_done_event_seen(tail, b"da")
+        self.assertFalse(seen)
+        seen, _tail = main.openai_sse_done_event_seen(tail, b"ta: [DONE]\n\n")
+        self.assertTrue(seen)
+
+    def test_tool_execution_renews_active_outer_loop_lease(self) -> None:
+        calls: list[Any] = []
+
+        async def execute_b1_tool_call(_registry: Any, _tool_call: dict[str, Any]) -> dict[str, Any]:
+            calls.append("tool")
+            return {"ok": True}
+
+        async def await_with_inference_lease_renewal(owner: str | None, operation: str, awaitable: Any) -> Any:
+            calls.append({"owner": owner, "operation": operation})
+            return await awaitable
+
+        self.patch_attr("execute_b1_tool_call", execute_b1_tool_call)
+        self.patch_attr("await_with_inference_lease_renewal", await_with_inference_lease_renewal)
+        token = main.current_b1_tool_loop_lease.set(main.ToolLoopLease("model@v1", "lease_tool_loop", True))
+        self.addCleanup(lambda: main.current_b1_tool_loop_lease.reset(token))
+
+        result = asyncio.run(main.execute_b1_tool_call_with_lease(object(), {"function": {"name": "test"}}))
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(calls, [{"owner": "lease_tool_loop", "operation": "chat-tool-loop"}, "tool"])
+
+    def test_scheduler_lease_view_marks_expired_and_mirrorless_rows_inactive(self) -> None:
+        now = datetime(2026, 8, 22, 9, 0, tzinfo=UTC)
+        expired = main.scheduler_lease_view(
+            {
+                "owner": "old-owner",
+                "epoch": 4,
+                "lease_expires_at": now - timedelta(seconds=1),
+                "redis_lease": {"enabled": True, "reachable": True, "owner": None, "epoch": None},
+            },
+            now=now,
+        )
+        missing_mirror = main.scheduler_lease_view(
+            {
+                "owner": "pg-only",
+                "epoch": 5,
+                "lease_expires_at": now + timedelta(seconds=30),
+                "redis_lease": {"enabled": True, "reachable": True, "owner": None, "epoch": None},
+            },
+            now=now,
+        )
+        active = main.scheduler_lease_view(
+            {
+                "owner": "dual-store",
+                "epoch": 6,
+                "lease_expires_at": now + timedelta(seconds=30),
+                "redis_lease": {"enabled": True, "reachable": True, "owner": "dual-store", "epoch": 6},
+            },
+            now=now,
+        )
+
+        self.assertEqual((expired["active"], expired["state"]), (False, "expired"))
+        self.assertEqual((missing_mirror["active"], missing_mirror["state"]), (False, "mirror_missing_or_mismatched"))
+        self.assertEqual((active["active"], active["state"]), (True, "active"))
+
+    def test_agent_run_owner_is_client_run_runtime_and_alias_scoped(self) -> None:
+        resolution = self.deepseek_quality_resolution()
+        owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
+
+        self.assertRegex(owner, r"^agent-run-[0-9a-f]{64}$")
+        self.assertLessEqual(len(owner), 128)
+        self.assertEqual(owner, main.agent_run_scheduler_owner("client-a", "run-12345", resolution))
+        self.assertNotEqual(owner, main.agent_run_scheduler_owner("client-b", "run-12345", resolution))
+        self.assertNotEqual(owner, main.agent_run_scheduler_owner("client-a", "run-67890", resolution))
+        self.assertNotEqual(
+            owner,
+            main.agent_run_scheduler_owner(
+                "client-a",
+                "run-12345",
+                replace(resolution, public_alias="deepseek-main"),
+            ),
+        )
+        with self.assertRaises(main.HTTPException) as caught:
+            main.validate_agent_run_id("bad id")
+        self.assertEqual(caught.exception.status_code, 422)
+
+    def test_agent_run_header_requires_the_matching_active_dual_store_lease(self) -> None:
+        resolution = self.deepseek_quality_resolution()
+        auth = type("Auth", (), {"subject_id": "client-a"})()
+        owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
+        now = datetime.now(tz=UTC)
+
+        async def get_scheduler_owner() -> dict[str, Any]:
+            return {
+                "id": "gpu",
+                "owner": owner,
+                "epoch": 7,
+                "lease_expires_at": now + timedelta(seconds=90),
+                "redis_lease": {
+                    "enabled": True,
+                    "reachable": True,
+                    "owner": owner,
+                    "epoch": 7,
+                },
+            }
+
+        self.patch_attr(
+            "database",
+            type("FakeDatabase", (), {"get_scheduler_owner": staticmethod(get_scheduler_owner)})(),
+        )
+        resolved = asyncio.run(main.require_active_agent_run_lease("run-12345", auth, resolution))
+        self.assertEqual(resolved, owner)
+
+        other_auth = type("Auth", (), {"subject_id": "client-b"})()
+        with self.assertRaises(main.HTTPException) as caught:
+            asyncio.run(main.require_active_agent_run_lease("run-12345", other_auth, resolution))
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(caught.exception.detail["type"], "agent_run_lease_missing")
+
+    def test_agent_run_lease_endpoint_acquires_warms_and_returns_heartbeat_policy(self) -> None:
+        resolution = self.deepseek_quality_resolution()
+        auth = type("Auth", (), {"subject_id": "client-a"})()
+        owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
+        now = datetime.now(tz=UTC)
+        calls: list[Any] = []
+
+        async def authenticate(_authorization: str | None) -> Any:
+            return auth
+
+        async def require_gpu_scheduler_admission(_resolution: Any, subject: str) -> None:
+            calls.append({"admission": subject})
+
+        async def acquire_scheduler_owner(acquired_owner: str, ttl: int) -> dict[str, Any]:
+            calls.append({"acquire": acquired_owner, "ttl": ttl})
+            return {"acquired": True, "redis_lease": {"renewed": True}}
+
+        async def get_scheduler_owner() -> dict[str, Any]:
+            return {
+                "id": "gpu",
+                "owner": owner,
+                "epoch": 8,
+                "lease_expires_at": now + timedelta(seconds=300),
+                "redis_lease": {
+                    "enabled": True,
+                    "reachable": True,
+                    "owner": owner,
+                    "epoch": 8,
+                },
+            }
+
+        async def prepare_sync_gpu_runtime(_resolution: Any, operation: str) -> bool:
+            calls.append({"prepare": operation})
+            return True
+
+        async def await_with_inference_lease_renewal(
+            lease_owner: str | None, operation: str, awaitable: Any
+        ) -> Any:
+            calls.append({"renew": lease_owner, "operation": operation})
+            return await awaitable
+
+        self.patch_attr("authenticate", authenticate)
+        self.patch_attr("require_scope", lambda *_args: None)
+        self.patch_attr("require_not_in_maintenance", lambda *_args: None)
+        self.patch_attr(
+            "resolve_catalog_alias_for_modalities_auth",
+            lambda *_args, **_kwargs: resolution,
+        )
+        self.patch_attr("require_openai_forwarding", lambda *_args: None)
+        self.patch_attr("require_gpu_scheduler_admission", require_gpu_scheduler_admission)
+        self.patch_attr(
+            "database",
+            type(
+                "FakeDatabase",
+                (),
+                {
+                    "acquire_scheduler_owner": staticmethod(acquire_scheduler_owner),
+                    "get_scheduler_owner": staticmethod(get_scheduler_owner),
+                },
+            )(),
+        )
+        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr(
+            "await_with_inference_lease_renewal",
+            await_with_inference_lease_renewal,
+        )
+
+        result = asyncio.run(
+            main.agent_run_lease_put(
+                main.AgentRunLeaseRequest(model="deepseek-quality"),
+                run_id="run-12345",
+                authorization="Bearer test",
+            )
+        )
+
+        self.assertEqual(result["status"], "active")
+        self.assertEqual(result["run_id"], "run-12345")
+        self.assertEqual(result["model"], "deepseek-quality")
+        self.assertEqual(result["heartbeat_interval_seconds"], 60)
+        self.assertIn({"admission": "client-a"}, calls)
+        self.assertIn({"prepare": "agent-run-heartbeat"}, calls)
+        self.assertTrue(any(item.get("acquire") == owner for item in calls))
+
+    def test_agent_run_release_is_owner_scoped_and_marks_runtime_idle(self) -> None:
+        resolution = self.deepseek_quality_resolution()
+        auth = type("Auth", (), {"subject_id": "client-a"})()
+        owner = main.agent_run_scheduler_owner("client-a", "run-12345", resolution)
+        now = datetime.now(tz=UTC)
+        calls: list[Any] = []
+
+        async def authenticate(_authorization: str | None) -> Any:
+            return auth
+
+        async def get_scheduler_owner() -> dict[str, Any]:
+            return {
+                "id": "gpu",
+                "owner": owner,
+                "epoch": 9,
+                "lease_expires_at": now + timedelta(seconds=300),
+                "redis_lease": {
+                    "enabled": True,
+                    "reachable": True,
+                    "owner": owner,
+                    "epoch": 9,
+                },
+            }
+
+        async def release_scheduler_owner(released_owner: str) -> dict[str, Any]:
+            calls.append({"release": released_owner})
+            return {"released": True}
+
+        async def mark_sync_gpu_runtime_idle(_resolution: Any, operation: str) -> None:
+            calls.append({"idle": operation})
+
+        self.patch_attr("authenticate", authenticate)
+        self.patch_attr("require_scope", lambda *_args: None)
+        self.patch_attr(
+            "resolve_catalog_alias_for_modalities_auth",
+            lambda *_args, **_kwargs: resolution,
+        )
+        self.patch_attr(
+            "database",
+            type(
+                "FakeDatabase",
+                (),
+                {
+                    "get_scheduler_owner": staticmethod(get_scheduler_owner),
+                    "release_scheduler_owner": staticmethod(release_scheduler_owner),
+                },
+            )(),
+        )
+        self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
+
+        result = asyncio.run(
+            main.agent_run_lease_delete(
+                run_id="run-12345",
+                model="deepseek-quality",
+                runtime_policy="any",
+                authorization="Bearer test",
+            )
+        )
+
+        self.assertTrue(result["released"])
+        self.assertEqual(calls, [{"idle": "agent-run-release"}, {"release": owner}])
+
+    def test_json_request_under_agent_run_keeps_the_shared_lease_and_runtime_warm(self) -> None:
+        calls: list[Any] = []
+
+        class FakeAdapter:
+            def openai_payload(self, payload: dict[str, Any], _resolution: Any) -> dict[str, Any]:
+                return payload
+
+            async def post_openai_json(self, _path: str, _payload: dict[str, Any]) -> tuple[int, dict[str, str], dict[str, Any]]:
+                calls.append("post")
+                return 200, {}, {"choices": [{"message": {"content": "ok"}}]}
+
+        async def prepare_sync_gpu_runtime(*_args: Any, **_kwargs: Any) -> bool:
+            calls.append("prepare")
+            return True
+
+        async def await_with_inference_lease_renewal(owner: str | None, operation: str, awaitable: Any) -> Any:
+            calls.append({"renew": owner, "operation": operation})
+            return await awaitable
+
+        async def mark_sync_gpu_runtime_idle(*_args: Any, **_kwargs: Any) -> None:
+            calls.append("idle")
+
+        async def release_inference_lease(*_args: Any, **_kwargs: Any) -> None:
+            calls.append("release")
+
+        self.patch_attr("openai_runtime_adapter", lambda _resolution: FakeAdapter())
+        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr("await_with_inference_lease_renewal", await_with_inference_lease_renewal)
+        self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
+        self.patch_attr("release_inference_lease", release_inference_lease)
+
+        response = asyncio.run(
+            main.call_openai_runtime_json(
+                "/v1/chat/completions",
+                {"messages": []},
+                self.deepseek_quality_resolution(),
+                "chat",
+                owner_id="client-a",
+                shared_lease_owner="agent-run-owner",
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls.count("prepare"), 1)
+        self.assertEqual(calls.count("post"), 1)
+        self.assertNotIn("idle", calls)
+        self.assertNotIn("release", calls)
+
+    def test_completed_stream_under_agent_run_keeps_shared_lease_and_runtime_warm(self) -> None:
+        calls: list[Any] = []
+
+        class FakeResponse:
+            status_code = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args: Any) -> None:
+                calls.append("upstream-closed")
+
+            async def aiter_bytes(self):
+                yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+                yield b"data: [DONE]\n\n"
+
+        class FakeClient:
+            def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args: Any) -> None:
+                return None
+
+            def stream(self, *_args: Any, **_kwargs: Any) -> FakeResponse:
+                return FakeResponse()
+
+        class FakeAdapter:
+            def openai_payload(self, payload: dict[str, Any], _resolution: Any) -> dict[str, Any]:
+                return payload
+
+            def openai_url(self, path: str) -> str:
+                return f"http://worker.test{path}"
+
+            def request_headers(self) -> dict[str, str]:
+                return {}
+
+            def httpx_client_kwargs(self) -> dict[str, Any]:
+                return {}
+
+        async def prepare_sync_gpu_runtime(*_args: Any, **_kwargs: Any) -> bool:
+            calls.append("prepare")
+            return True
+
+        async def mark_sync_gpu_runtime_idle(*_args: Any, **_kwargs: Any) -> None:
+            calls.append("idle")
+
+        async def release_inference_lease(*_args: Any, **_kwargs: Any) -> None:
+            calls.append("release")
+
+        self.patch_attr("openai_runtime_adapter", lambda _resolution: FakeAdapter())
+        self.patch_attr("prepare_sync_gpu_runtime", prepare_sync_gpu_runtime)
+        self.patch_attr("mark_sync_gpu_runtime_idle", mark_sync_gpu_runtime_idle)
+        self.patch_attr("release_inference_lease", release_inference_lease)
+        self.patch_attr(
+            "httpx",
+            type(
+                "FakeHttpx",
+                (),
+                {"AsyncClient": FakeClient, "HTTPError": main.httpx.HTTPError},
+            ),
+        )
+
+        async def exercise() -> bytes:
+            response = await main.call_openai_runtime_stream(
+                "/v1/chat/completions",
+                {"model": "deepseek-quality", "messages": [], "stream": True},
+                self.deepseek_quality_resolution(),
+                "chat",
+                shared_lease_owner="agent-run-owner",
+            )
+            chunks = [chunk async for chunk in response.body_iterator]
+            await response.background()
+            return b"".join(
+                chunk.encode() if isinstance(chunk, str) else chunk for chunk in chunks
+            )
+
+        output = asyncio.run(exercise())
+
+        self.assertIn(b"data: [DONE]\n\n", output)
+        self.assertEqual(calls, ["prepare", "upstream-closed"])
 
     def test_openai_streaming_response_close_cancels_runtime_and_releases_lease(self) -> None:
         calls: list[dict[str, Any]] = []
@@ -1437,7 +2018,10 @@ class SyncInferenceSchedulerTests(unittest.TestCase):
             asyncio.run(main.acquire_inference_lease(self.resolution(), "chat", owner_id="other_client"))
 
         self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(caught.exception.detail["type"], "scheduler_busy")
+        self.assertTrue(caught.exception.detail["retryable"])
         self.assertEqual(caught.exception.detail["waited_seconds"], 0.01)
+        self.assertEqual(caught.exception.headers["Retry-After"], "1")
         self.assertGreaterEqual(attempts, 1)
 
     def test_prepare_sync_gpu_runtime_checks_hardware_policy_after_cleanup(self) -> None:

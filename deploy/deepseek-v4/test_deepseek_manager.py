@@ -122,6 +122,25 @@ class DeepSeekManagerTests(unittest.TestCase):
                 {"reasoning_budget_tokens": 2048, "thinking_budget_tokens": 4096}, profile
             )
 
+    def test_quality_request_policy_maps_only_max_effort_and_preserves_precedence(self) -> None:
+        profile = self.quality_profile()
+
+        maximum = manager.apply_quality_request_policy({"reasoning_effort": "max"}, profile)
+        high = manager.apply_quality_request_policy({"reasoning_effort": "high"}, profile)
+        named = manager.apply_quality_request_policy(
+            {"reasoning": "quality", "reasoning_effort": "max"}, profile
+        )
+        raw = manager.apply_quality_request_policy(
+            {"reasoning_budget_tokens": 384, "reasoning_effort": "max"}, profile
+        )
+
+        self.assertEqual(maximum["reasoning_budget_tokens"], 8192)
+        self.assertEqual(high["reasoning_budget_tokens"], 4096)
+        self.assertEqual(named["reasoning_budget_tokens"], 4096)
+        self.assertEqual(raw["reasoning_budget_tokens"], 384)
+        with self.assertRaisesRegex(ValueError, "reasoning_effort is unsupported"):
+            manager.apply_quality_request_policy({"reasoning_effort": "xhigh"}, profile)
+
     def test_quality_request_policy_does_not_modify_main(self) -> None:
         profile = manager.load_profiles(self.write_profiles(self.valid_payload())).popitem()[1]
         payload = {"reasoning": "deep"}

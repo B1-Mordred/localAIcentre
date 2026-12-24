@@ -118,11 +118,17 @@ def apply_quality_request_policy(payload: dict[str, Any], profile: RuntimeProfil
     if requested_level is not None and not isinstance(requested_level, dict):
         if requested_level not in DEEPSEEK_QUALITY_REASONING_BUDGETS:
             raise ValueError("reasoning level is unsupported")
-    budget = (
-        raw_budgets[0][1]
-        if raw_budgets
-        else DEEPSEEK_QUALITY_REASONING_BUDGETS.get(requested_level or "quality", 4096)
-    )
+    requested_effort = payload.get("reasoning_effort")
+    if requested_effort is not None and requested_effort not in {"low", "medium", "high", "max"}:
+        raise ValueError("reasoning_effort is unsupported")
+    if raw_budgets:
+        budget = raw_budgets[0][1]
+    elif requested_level is not None and not isinstance(requested_level, dict):
+        budget = DEEPSEEK_QUALITY_REASONING_BUDGETS[requested_level]
+    elif requested_effort == "max":
+        budget = DEEPSEEK_QUALITY_REASONING_BUDGETS["deep"]
+    else:
+        budget = DEEPSEEK_QUALITY_REASONING_BUDGETS["quality"]
     updated = dict(payload)
     if not isinstance(requested_level, dict):
         updated.pop("reasoning", None)

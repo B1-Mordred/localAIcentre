@@ -77,6 +77,26 @@
         "title": "AdmissionPolicyUpdateRequest",
         "type": "object"
       },
+      "AgentRunLeaseRequest": {
+        "properties": {
+          "model": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "runtime_policy": {
+            "default": "any",
+            "title": "Runtime Policy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "AgentRunLeaseRequest",
+        "type": "object"
+      },
       "ApiClientCreate": {
         "properties": {
           "cidr_allowlist": {
@@ -710,7 +730,8 @@
                 "enum": [
                   "low",
                   "medium",
-                  "high"
+                  "high",
+                  "max"
                 ],
                 "type": "string"
               },
@@ -12273,6 +12294,151 @@
         "summary": "Readyz"
       }
     },
+    "/v1/agent-runs/{id}/lease": {
+      "delete": {
+        "description": "Release only the caller/model-bound run lease; never another owner.",
+        "operationId": "agent_run_lease_delete_v1_agent_runs__id__lease_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Model",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runtime_policy",
+            "required": false,
+            "schema": {
+              "default": "any",
+              "title": "Runtime Policy",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Agent Run Lease Delete V1 Agent Runs  Id  Lease Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Agent Run Lease Delete"
+      },
+      "put": {
+        "description": "Acquire or renew one scheduler-aware external coding-agent run.",
+        "operationId": "agent_run_lease_put_v1_agent_runs__id__lease_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRunLeaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Agent Run Lease Put V1 Agent Runs  Id  Lease Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Agent Run Lease Put"
+      }
+    },
     "/v1/audio/speech": {
       "post": {
         "operationId": "audio_speech_v1_audio_speech_post",
@@ -12395,6 +12561,22 @@
                 }
               ],
               "title": "X-B1-Agent-Conversation"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-B1-Agent-Run",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-B1-Agent-Run"
             }
           },
           {

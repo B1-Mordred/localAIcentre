@@ -389,7 +389,13 @@ def observability_report_to_prometheus(report: dict[str, Any]) -> str:
     switches = report.get("model_switches_per_hour") if isinstance(report.get("model_switches_per_hour"), dict) else {}
 
     emit("b1_ai_hub_runtime_agent_available", runtime_agent.get("available"), help_text="Runtime-agent metrics availability.")
-    emit("b1_ai_hub_scheduler_lease_active", bool(report.get("scheduler_lease")), help_text="Whether a scheduler owner row is currently present.")
+    scheduler_lease = report.get("scheduler_lease") if isinstance(report.get("scheduler_lease"), dict) else None
+    scheduler_lease_active = (
+        scheduler_lease.get("active")
+        if scheduler_lease is not None and isinstance(scheduler_lease.get("active"), bool)
+        else bool(scheduler_lease)
+    )
+    emit("b1_ai_hub_scheduler_lease_active", scheduler_lease_active, help_text="Whether the scheduler owner lease is currently active.")
     emit("b1_ai_hub_queue_depth_total", queue.get("depth_total"), help_text="Pending durable job queue depth.")
     emit("b1_ai_hub_queue_active_total", queue.get("active_total"), help_text="Active durable jobs currently in non-terminal execution states.")
     emit("b1_ai_hub_queue_oldest_wait_seconds", queue.get("oldest_wait_seconds"), help_text="Oldest sampled pending job wait time in seconds.")

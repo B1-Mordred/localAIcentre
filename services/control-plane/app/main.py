@@ -143,6 +143,9 @@ SYNC_INFERENCE_HANDOFF_WAIT_SECONDS = 5.0
 OPEN_WEBUI_STREAM_DRAIN_SECONDS = 8.0
 OPEN_WEBUI_EXPLICIT_CANCEL_WAIT_SECONDS = 15.0
 OPEN_WEBUI_CHAT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+AGENT_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$")
+OPENAI_SSE_DONE_EVENT = re.compile(br"(?:^|\r?\n)data:[ \t]*\[DONE\][ \t]*(?:\r?\n|$)")
+OPENAI_SSE_DONE_TAIL_BYTES = 64
 open_webui_streams: dict[str, OpenWebUIStreamState] = {}
 OPEN_WEBUI_SCOPES = ["models:read", "inference:write", "jobs:read", "jobs:write", "workflows:read"]
 COMFYUI_OUTPUT_KEYS = {
@@ -266,6 +269,7 @@ CORS_ALLOW_HEADERS = [
     "X-B1-Field",
     "X-B1-Filename",
     "X-B1-Accept-License",
+    "X-B1-Agent-Run",
 ]
 CORS_EXPOSE_HEADERS = [
     "X-B1-Runtime",
@@ -273,6 +277,8 @@ CORS_EXPOSE_HEADERS = [
     "X-B1-Public-Model",
     "X-B1-Tools",
     "X-B1-Tool-Iterations",
+    "X-B1-Inference-Policy",
+    "X-B1-Agent-Run",
 ]
 IDEMPOTENCY_KEY_MAX_LENGTH = 256
 IDEMPOTENCY_IDENTITY_FIELDS = (
@@ -316,7 +322,7 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     temperature: float | None = None
     max_tokens: int | None = None
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
     reasoning: Literal["fast", "normal", "quality", "deep"] | None = None
     runtime_policy: str = "any"
     b1_tools: list[str] | None = Field(default=None, max_length=16)
@@ -347,6 +353,11 @@ class RuntimeReservationCreate(BaseModel):
     model: str = Field(min_length=1, max_length=128)
     duration_seconds: int = Field(default=300, ge=30, le=7200)
     reason: str = Field(default="", max_length=RUNTIME_RESERVATION_REASON_MAX_LENGTH)
+
+
+class AgentRunLeaseRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=128)
+    runtime_policy: str = "any"
 
 
 class BenchmarkSuiteRequest(BaseModel):
@@ -3673,14 +3684,13 @@ def open_webui_status_sse(description: str, *, done: bool) -> str:
     return f"data: {json.dumps({'event': {'type': 'status', 'data': {'description': description, 'done': done}}}, ensure_ascii=False)}\n\n"
 
 
-async def acquire_inference_lease(
+async def require_gpu_scheduler_admission(
     resolution: RuntimeResolution,
-    operation: str,
     owner_id: str | None = None,
-    supersede_requested: asyncio.Event | None = None,
-) -> str | None:
+) -> None:
+    """Apply benchmark and runtime-reservation gates before taking the GPU."""
     if not resolution.requires_gpu:
-        return None
+        return
     device_group = benchmarking.DEVICE_GROUP_BY_RUNTIME.get(resolution.runtime)
     lock_lookup = getattr(database, "active_benchmark_device_lock", None)
     if device_group and lock_lookup is not None:
@@ -3715,6 +3725,76 @@ async def acquire_inference_lease(
                 },
             },
         )
+
+
+def validate_agent_run_id(value: str | None) -> str | None:
+    if value is None or not isinstance(value, str):
+        return None
+    run_id = value.strip()
+    if not AGENT_RUN_ID_PATTERN.fullmatch(run_id):
+        raise HTTPException(
+            status_code=422,
+            detail="X-B1-Agent-Run must be 8-128 ASCII letters, digits, dots, underscores, or hyphens",
+        )
+    return run_id
+
+
+def agent_run_scheduler_owner(
+    owner_id: str,
+    run_id: str,
+    resolution: RuntimeResolution,
+) -> str:
+    """Return an unguessable, stable scheduler owner for one client/model run."""
+    identity = "\0".join(
+        (owner_id, run_id, resolution.runtime, resolution.public_alias)
+    )
+    return "agent-run-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def agent_run_heartbeat_seconds() -> int:
+    ttl = max(30, settings.sync_inference_lease_ttl_seconds)
+    return max(15, min(60, ttl // 3))
+
+
+async def require_active_agent_run_lease(
+    run_id: str | None,
+    auth: AuthContext,
+    resolution: RuntimeResolution,
+) -> str | None:
+    """Resolve an explicitly acquired run lease without creating it implicitly."""
+    if run_id is None:
+        return None
+    if not resolution.requires_gpu:
+        raise HTTPException(status_code=422, detail="agent-run leases apply only to managed GPU models")
+    expected_owner = agent_run_scheduler_owner(auth.subject_id, run_id, resolution)
+    current = scheduler_lease_view(await database.get_scheduler_owner())
+    if (
+        not isinstance(current, dict)
+        or current.get("active") is not True
+        or current.get("owner") != expected_owner
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "agent run does not hold the GPU scheduler lease",
+                "type": "agent_run_lease_missing",
+                "retryable": True,
+                "run_id": run_id,
+            },
+            headers={"Retry-After": "1"},
+        )
+    return expected_owner
+
+
+async def acquire_inference_lease(
+    resolution: RuntimeResolution,
+    operation: str,
+    owner_id: str | None = None,
+    supersede_requested: asyncio.Event | None = None,
+) -> str | None:
+    if not resolution.requires_gpu:
+        return None
+    await require_gpu_scheduler_admission(resolution, owner_id)
     owner = f"sync-{operation}-{uuid.uuid4().hex}"
     if owner_id == OPEN_WEBUI_CLIENT_ID and operation in {"chat", "chat-tool-loop"}:
         wait_seconds = OPEN_WEBUI_CHAT_LEASE_WAIT_SECONDS
@@ -3749,9 +3829,12 @@ async def acquire_inference_lease(
                     status_code=409,
                     detail={
                         "message": "GPU scheduler lease is held by another owner",
+                        "type": "scheduler_busy",
+                        "retryable": True,
                         "lease": jsonable_encoder(lease),
                         "waited_seconds": wait_seconds,
                     },
+                    headers={"Retry-After": "1"},
                 )
             await asyncio.sleep(min(0.25, remaining))
     finally:
@@ -3801,6 +3884,54 @@ async def await_with_inference_lease_renewal(owner: str | None, operation: str, 
 async def release_inference_lease(owner: str | None) -> None:
     if owner is not None:
         await database.release_scheduler_owner(owner)
+
+
+def scheduler_lease_view(
+    row: dict[str, Any] | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Expose whether the durable lease row still represents a live fence."""
+    if row is None:
+        return None
+    current = (now or datetime.now(tz=UTC)).astimezone(UTC)
+    public = dict(row)
+    raw_expiry = row.get("lease_expires_at")
+    expiry: datetime | None
+    if isinstance(raw_expiry, datetime):
+        expiry = raw_expiry if raw_expiry.tzinfo is not None else raw_expiry.replace(tzinfo=UTC)
+    elif isinstance(raw_expiry, str) and raw_expiry:
+        try:
+            expiry = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+        except ValueError:
+            expiry = None
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+    else:
+        expiry = None
+
+    if expiry is None:
+        public.update({"active": None, "state": "unknown", "expires_in_seconds": None})
+        return public
+
+    expires_in_seconds = max(0.0, (expiry.astimezone(UTC) - current).total_seconds())
+    if expires_in_seconds <= 0:
+        public.update({"active": False, "state": "expired", "expires_in_seconds": 0.0})
+        return public
+
+    redis_lease = row.get("redis_lease")
+    if isinstance(redis_lease, dict) and redis_lease.get("enabled") is True:
+        mirror_matches = (
+            redis_lease.get("reachable") is not False
+            and redis_lease.get("owner") == row.get("owner")
+            and redis_lease.get("epoch") == row.get("epoch")
+        )
+        state = "active" if mirror_matches else "mirror_missing_or_mismatched"
+        public.update({"active": mirror_matches, "state": state, "expires_in_seconds": expires_in_seconds})
+        return public
+
+    public.update({"active": True, "state": "active", "expires_in_seconds": expires_in_seconds})
+    return public
 
 
 def scheduler_runtime_urls() -> dict[str, str]:
@@ -5235,13 +5366,43 @@ DEEPSEEK_QUALITY_SAMPLING_DEFAULTS: dict[str, int | float] = {
     "frequency_penalty": 0.0,
 }
 
+LAGUNA_QUALITY_SAMPLING_DEFAULTS: dict[str, int | float] = {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 1.0,
+    "min_p": 0.0,
+    "typical_p": 1.0,
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "dry_multiplier": 0.0,
+    "xtc_probability": 0.0,
+}
+LAGUNA_QUALITY_SAMPLING_RANGES: dict[str, tuple[float, float]] = {
+    "temperature": (0.0, 10.0),
+    "top_k": (0.0, 1000.0),
+    "top_p": (0.0, 1.0),
+    "min_p": (0.0, 1.0),
+    "typical_p": (0.0, 1.0),
+    "repeat_penalty": (0.0, 10.0),
+    "presence_penalty": (-2.0, 2.0),
+    "frequency_penalty": (-2.0, 2.0),
+    "dry_multiplier": (0.0, 10.0),
+    "xtc_probability": (0.0, 1.0),
+}
+
 
 def inject_deepseek_quality_policy(
     runtime_payload: dict[str, Any],
     request: ChatCompletionRequest,
     resolution: RuntimeResolution,
 ) -> dict[str, Any]:
-    """Apply the B1 reasoning and sampling policy only to deepseek-quality."""
+    """Apply quality sampling defaults without imposing a reasoning budget.
+
+    Explicit legacy named or numeric budgets remain supported, but omission is
+    intentionally passed through so the pinned llama.cpp ``-1`` server default
+    can let the model finish its reasoning within the request context.
+    """
     if resolution.public_alias != "deepseek-quality":
         return runtime_payload
     raw_budgets: list[tuple[str, Any]] = [
@@ -5252,24 +5413,73 @@ def inject_deepseek_quality_policy(
     for key, value in raw_budgets:
         if isinstance(value, bool) or not isinstance(value, int):
             raise HTTPException(status_code=422, detail=f"{key} must be an integer")
-        if not 0 <= value <= DEEPSEEK_QUALITY_MAX_REASONING_BUDGET:
+        if not -1 <= value <= DEEPSEEK_QUALITY_MAX_REASONING_BUDGET:
             raise HTTPException(
                 status_code=422,
-                detail=f"{key} must be between 0 and {DEEPSEEK_QUALITY_MAX_REASONING_BUDGET}",
+                detail=f"{key} must be -1 or between 0 and {DEEPSEEK_QUALITY_MAX_REASONING_BUDGET}",
             )
     if len({value for _key, value in raw_budgets}) > 1:
         raise HTTPException(status_code=422, detail="reasoning budget fields disagree")
-    budget = (
-        raw_budgets[0][1]
-        if raw_budgets
-        else DEEPSEEK_QUALITY_REASONING_BUDGETS[request.reasoning or "quality"]
-    )
     updated = dict(runtime_payload)
     updated.pop("thinking_budget_tokens", None)
-    updated["reasoning_budget_tokens"] = budget
+    if raw_budgets:
+        updated["reasoning_budget_tokens"] = raw_budgets[0][1]
+    elif request.reasoning is not None:
+        updated["reasoning_budget_tokens"] = DEEPSEEK_QUALITY_REASONING_BUDGETS[request.reasoning]
+    else:
+        updated.pop("reasoning_budget_tokens", None)
     for key, value in DEEPSEEK_QUALITY_SAMPLING_DEFAULTS.items():
         updated.setdefault(key, value)
     return updated
+
+
+def inject_laguna_quality_policy(
+    runtime_payload: dict[str, Any],
+    request: ChatCompletionRequest,
+    resolution: RuntimeResolution,
+) -> dict[str, Any]:
+    """Apply validated Poolside sampling defaults only to laguna-s-quality."""
+    if resolution.public_alias != "laguna-s-quality":
+        return runtime_payload
+    updated = dict(runtime_payload)
+    for key, default in LAGUNA_QUALITY_SAMPLING_DEFAULTS.items():
+        value = updated.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise HTTPException(status_code=422, detail=f"{key} must be numeric")
+        minimum, maximum = LAGUNA_QUALITY_SAMPLING_RANGES[key]
+        numeric = float(value)
+        if not minimum <= numeric <= maximum:
+            raise HTTPException(status_code=422, detail=f"{key} must be between {minimum:g} and {maximum:g}")
+        if key == "top_k" and (not isinstance(value, int) or isinstance(value, bool)):
+            raise HTTPException(status_code=422, detail="top_k must be an integer")
+        updated.setdefault(key, default)
+    return updated
+
+
+def laguna_quality_policy_metadata(
+    runtime_payload: dict[str, Any],
+    request: ChatCompletionRequest,
+    resolution: RuntimeResolution,
+) -> dict[str, Any] | None:
+    if resolution.public_alias != "laguna-s-quality":
+        return None
+    return {
+        "alias": resolution.public_alias,
+        "reasoning_effort": request.reasoning_effort,
+        "sampling": {key: runtime_payload[key] for key in LAGUNA_QUALITY_SAMPLING_DEFAULTS},
+    }
+
+
+def attach_laguna_quality_policy_metadata(
+    response: Response,
+    runtime_payload: dict[str, Any],
+    request: ChatCompletionRequest,
+    resolution: RuntimeResolution,
+) -> Response:
+    metadata = laguna_quality_policy_metadata(runtime_payload, request, resolution)
+    if metadata is not None:
+        response.headers["X-B1-Inference-Policy"] = json.dumps(metadata, separators=(",", ":"), sort_keys=True)
+    return response
 
 
 def open_webui_output_item_text(item: Any) -> str:
@@ -5923,6 +6133,20 @@ async def execute_b1_tool_call(registry: model_tools.ModelToolRegistry, tool_cal
         return {"ok": False, "tool": name, "error": exc.__class__.__name__}
 
 
+async def execute_b1_tool_call_with_lease(
+    registry: model_tools.ModelToolRegistry,
+    tool_call: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep the outer managed agent-loop lease alive during a slow tool call."""
+    active_tool_loop = current_b1_tool_loop_lease.get()
+    owner = active_tool_loop.owner if active_tool_loop is not None else None
+    return await await_with_inference_lease_renewal(
+        owner,
+        "chat-tool-loop",
+        execute_b1_tool_call(registry, tool_call),
+    )
+
+
 async def _call_chat_with_b1_tools_under_lease(
     payload: ChatCompletionRequest,
     runtime_payload: dict[str, Any],
@@ -6059,7 +6283,7 @@ async def _call_chat_with_b1_tools_under_lease(
                 duplicate_tool_requested = True
                 continue
             seen_tool_signatures.add(signature)
-            result = await execute_b1_tool_call(registry, tool_call)
+            result = await execute_b1_tool_call_with_lease(registry, tool_call)
             executed_results.append({"name": name, "result": result})
             loop_payload["messages"].append(
                 {
@@ -6170,6 +6394,7 @@ async def call_chat_with_b1_tools(
     registry: model_tools.ModelToolRegistry,
     owner_id: str | None,
     transcript_writer: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    shared_lease_owner: str | None = None,
 ) -> JSONResponse:
     """Run an agent turn under one cross-runtime lease.
 
@@ -6179,7 +6404,14 @@ async def call_chat_with_b1_tools(
     from entering the gap.
     """
     requires_gpu = bool(getattr(resolution, "requires_gpu", False))
-    loop_owner = await acquire_inference_lease(resolution, "chat-tool-loop", owner_id=owner_id) if requires_gpu else None
+    externally_managed = shared_lease_owner is not None
+    loop_owner = (
+        shared_lease_owner
+        if externally_managed
+        else await acquire_inference_lease(resolution, "chat-tool-loop", owner_id=owner_id)
+        if requires_gpu
+        else None
+    )
     loop_lease = ToolLoopLease(resolution.resolved_model_version, loop_owner)
     token = current_b1_tool_loop_lease.set(loop_lease)
     try:
@@ -6194,10 +6426,11 @@ async def call_chat_with_b1_tools(
         )
     finally:
         current_b1_tool_loop_lease.reset(token)
-        if requires_gpu and loop_lease.runtime_prepared:
+        if requires_gpu and loop_lease.runtime_prepared and not externally_managed:
             with suppress(Exception):
                 await mark_sync_gpu_runtime_idle(resolution, "chat-tool-loop")
-        await release_inference_lease(loop_owner)
+        if not externally_managed:
+            await release_inference_lease(loop_owner)
 
 
 def chat_tool_response_to_stream(chat_response: JSONResponse) -> Response:
@@ -6308,8 +6541,14 @@ def runtime_prepare_error_detail(exc: RuntimePreparationError, resolution: Runti
         "runtime": resolution.runtime,
         "resolved_model": resolution.resolved_model_version,
         "public_model": resolution.public_alias,
-        "retryable": False,
+        "retryable": bool(getattr(exc, "retryable", False)),
     }
+
+
+def openai_sse_done_event_seen(tail: bytes, chunk: bytes | str) -> tuple[bool, bytes]:
+    raw = chunk.encode("utf-8") if isinstance(chunk, str) else bytes(chunk)
+    window = tail + raw
+    return bool(OPENAI_SSE_DONE_EVENT.search(window)), window[-OPENAI_SSE_DONE_TAIL_BYTES:]
 
 
 def normalize_gpt_oss_harmony_response(body: Any, resolution: RuntimeResolution) -> Any:
@@ -6421,6 +6660,7 @@ async def call_openai_runtime_json(
     resolution: RuntimeResolution,
     operation: str,
     owner_id: str | None = None,
+    shared_lease_owner: str | None = None,
 ) -> JSONResponse | None:
     adapter = openai_runtime_adapter(resolution)
     if adapter is None:
@@ -6428,7 +6668,14 @@ async def call_openai_runtime_json(
     forwarded = adapter.openai_payload(payload, resolution)
     active_tool_loop = current_b1_tool_loop_lease.get()
     using_tool_loop_lease = active_tool_loop is not None and active_tool_loop.resolved_model_version == resolution.resolved_model_version
-    owner = active_tool_loop.owner if using_tool_loop_lease else await acquire_inference_lease(resolution, operation, owner_id=owner_id)
+    using_shared_lease = using_tool_loop_lease or shared_lease_owner is not None
+    owner = (
+        active_tool_loop.owner
+        if using_tool_loop_lease
+        else shared_lease_owner
+        if shared_lease_owner is not None
+        else await acquire_inference_lease(resolution, operation, owner_id=owner_id)
+    )
     prepared = False
     try:
         if using_tool_loop_lease and active_tool_loop.runtime_prepared:
@@ -6474,16 +6721,21 @@ async def call_openai_runtime_json(
                 break
             await asyncio.sleep(0.5 * (2**attempt))
     except RuntimePreparationError as exc:
-        raise HTTPException(status_code=503, detail=runtime_prepare_error_detail(exc, resolution, operation)) from exc
+        detail = runtime_prepare_error_detail(exc, resolution, operation)
+        raise HTTPException(
+            status_code=503,
+            detail=detail,
+            headers={"Retry-After": "1"} if detail["retryable"] else None,
+        ) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"{resolution.runtime} runtime request failed: {exc.__class__.__name__}") from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
-        if prepared and not using_tool_loop_lease:
+        if prepared and not using_shared_lease:
             with suppress(Exception):
                 await mark_sync_gpu_runtime_idle(resolution, operation)
-        if not using_tool_loop_lease:
+        if not using_shared_lease:
             await release_inference_lease(owner)
     body = normalize_gpt_oss_harmony_response(body, resolution)
     body = normalize_laguna_reasoning_response(body, resolution)
@@ -6528,12 +6780,16 @@ async def call_openai_runtime_stream(
     owner_id: str | None = None,
     supersede_requested: asyncio.Event | None = None,
     request_scoped_cancel: bool = False,
+    shared_lease_owner: str | None = None,
 ) -> StreamingResponse | None:
     adapter = openai_runtime_adapter(resolution)
     if adapter is None:
         return None
     forwarded = adapter.openai_payload(payload, resolution)
-    if supersede_requested is None:
+    using_shared_lease = shared_lease_owner is not None
+    if using_shared_lease:
+        owner = shared_lease_owner
+    elif supersede_requested is None:
         owner = await acquire_inference_lease(resolution, operation, owner_id=owner_id)
     else:
         owner = await acquire_inference_lease(
@@ -6552,13 +6808,21 @@ async def call_openai_runtime_stream(
             prepare_sync_gpu_runtime(resolution, operation),
         )
     except RuntimePreparationError as exc:
-        await release_inference_lease(owner)
-        raise HTTPException(status_code=503, detail=runtime_prepare_error_detail(exc, resolution, operation)) from exc
+        if not using_shared_lease:
+            await release_inference_lease(owner)
+        detail = runtime_prepare_error_detail(exc, resolution, operation)
+        raise HTTPException(
+            status_code=503,
+            detail=detail,
+            headers={"Retry-After": "1"} if detail["retryable"] else None,
+        ) from exc
     except RuntimeError as exc:
-        await release_inference_lease(owner)
+        if not using_shared_lease:
+            await release_inference_lease(owner)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception:
-        await release_inference_lease(owner)
+        if not using_shared_lease:
+            await release_inference_lease(owner)
         raise
 
     finalized = False
@@ -6577,10 +6841,11 @@ async def call_openai_runtime_stream(
                 else:
                     with suppress(Exception):
                         await cancel_sync_gpu_runtime(resolution, operation)
-            elif prepared:
+            elif prepared and not using_shared_lease:
                 with suppress(Exception):
                     await mark_sync_gpu_runtime_idle(resolution, operation)
-            await release_inference_lease(owner)
+            if not using_shared_lease:
+                await release_inference_lease(owner)
             finalized = True
 
     async def shielded_finalize_stream(*, cancel_runtime: bool = False) -> None:
@@ -6596,11 +6861,14 @@ async def call_openai_runtime_stream(
         completed = False
         try:
             if supersede_requested is not None and supersede_requested.is_set():
+                await shielded_finalize_stream(cancel_runtime=True)
                 yield open_webui_status_sse("Previous response superseded by your newer message", done=True)
                 yield "data: [DONE]\n\n"
                 return
             async with httpx.AsyncClient(timeout=None, **adapter.httpx_client_kwargs()) as client:
                 for attempt in range(6):
+                    deferred_terminal_chunks: list[bytes | str] = []
+                    deferred_cancel_runtime = False
                     try:
                         stream_headers = {"Accept": "text/event-stream", **adapter.request_headers()}
                         async with client.stream("POST", adapter.openai_url(path), json=forwarded, headers=stream_headers) as response:
@@ -6620,60 +6888,86 @@ async def call_openai_runtime_stream(
                                     "b1_resolved_model": resolution.resolved_model_version,
                                     "b1_public_model": resolution.public_alias,
                                 }
-                                yield f"data: {json.dumps(error)}\n\n"
-                                yield "data: [DONE]\n\n"
+                                deferred_terminal_chunks = [
+                                    f"data: {json.dumps(error)}\n\n",
+                                    "data: [DONE]\n\n",
+                                ]
                                 completed = True
-                                return
-                            upstream_chunks = response.aiter_bytes().__aiter__()
-                            while True:
-                                if supersede_requested is None:
-                                    try:
-                                        chunk = await anext(upstream_chunks)
-                                    except StopAsyncIteration:
-                                        break
-                                else:
-                                    next_chunk = asyncio.create_task(anext(upstream_chunks))
-                                    superseded = asyncio.create_task(supersede_requested.wait())
-                                    try:
-                                        done, _pending = await asyncio.wait(
-                                            {next_chunk, superseded},
-                                            return_when=asyncio.FIRST_COMPLETED,
-                                        )
-                                        if superseded in done and supersede_requested.is_set():
-                                            yield open_webui_status_sse(
-                                                "Previous response superseded by your newer message",
-                                                done=True,
-                                            )
-                                            yield "data: [DONE]\n\n"
-                                            return
+                            else:
+                                upstream_chunks = response.aiter_bytes().__aiter__()
+                                terminal_tail = b""
+                                while True:
+                                    if supersede_requested is None:
                                         try:
-                                            chunk = next_chunk.result()
+                                            chunk = await anext(upstream_chunks)
                                         except StopAsyncIteration:
                                             break
-                                    finally:
-                                        for pending_task in (next_chunk, superseded):
-                                            if not pending_task.done():
-                                                pending_task.cancel()
-                                        await asyncio.gather(next_chunk, superseded, return_exceptions=True)
-                                if chunk:
-                                    now = datetime.now(tz=UTC)
-                                    if owner is not None and (now - last_renewed).total_seconds() >= renew_interval:
-                                        if not await renew_inference_lease(owner):
-                                            error = {
-                                                "error": {
-                                                    "message": "GPU scheduler lease was lost during streaming response",
-                                                    "type": "scheduler_lease_lost",
-                                                },
-                                                "b1_runtime": resolution.runtime,
-                                                "b1_resolved_model": resolution.resolved_model_version,
-                                                "b1_public_model": resolution.public_alias,
-                                            }
-                                            yield f"data: {json.dumps(error)}\n\n"
-                                            yield "data: [DONE]\n\n"
-                                            return
-                                        last_renewed = now
-                                    yield chunk
-                            completed = True
+                                    else:
+                                        next_chunk = asyncio.create_task(anext(upstream_chunks))
+                                        superseded = asyncio.create_task(supersede_requested.wait())
+                                        try:
+                                            done, _pending = await asyncio.wait(
+                                                {next_chunk, superseded},
+                                                return_when=asyncio.FIRST_COMPLETED,
+                                            )
+                                            if superseded in done and supersede_requested.is_set():
+                                                deferred_terminal_chunks = [
+                                                    open_webui_status_sse(
+                                                        "Previous response superseded by your newer message",
+                                                        done=True,
+                                                    ),
+                                                    "data: [DONE]\n\n",
+                                                ]
+                                                deferred_cancel_runtime = True
+                                                break
+                                            try:
+                                                chunk = next_chunk.result()
+                                            except StopAsyncIteration:
+                                                break
+                                        finally:
+                                            for pending_task in (next_chunk, superseded):
+                                                if not pending_task.done():
+                                                    pending_task.cancel()
+                                            await asyncio.gather(next_chunk, superseded, return_exceptions=True)
+                                    if chunk:
+                                        now = datetime.now(tz=UTC)
+                                        if owner is not None and (now - last_renewed).total_seconds() >= renew_interval:
+                                            if not await renew_inference_lease(owner):
+                                                lease_error = {
+                                                    "error": {
+                                                        "message": "GPU scheduler lease was lost during streaming response",
+                                                        "type": "scheduler_lease_lost",
+                                                    },
+                                                    "b1_runtime": resolution.runtime,
+                                                    "b1_resolved_model": resolution.resolved_model_version,
+                                                    "b1_public_model": resolution.public_alias,
+                                                }
+                                                deferred_terminal_chunks = [
+                                                    f"data: {json.dumps(lease_error)}\n\n",
+                                                    "data: [DONE]\n\n",
+                                                ]
+                                                deferred_cancel_runtime = True
+                                                break
+                                            last_renewed = now
+                                        done_seen, terminal_tail = openai_sse_done_event_seen(terminal_tail, chunk)
+                                        if done_seen:
+                                            deferred_terminal_chunks = [chunk]
+                                            completed = True
+                                            break
+                                        yield chunk
+                                if not deferred_terminal_chunks:
+                                    completed = True
+                                    return
+
+                        if deferred_terminal_chunks:
+                            # The upstream response context is closed here. For
+                            # normal completion, make the terminal client event
+                            # the real scheduler handoff boundary. For a lost or
+                            # superseded request, keep the existing fail-closed
+                            # drain/recovery ordering before exposing completion.
+                            await shielded_finalize_stream(cancel_runtime=deferred_cancel_runtime)
+                            for terminal_chunk in deferred_terminal_chunks:
+                                yield terminal_chunk
                             return
                     except httpx.HTTPError as exc:
                         if resolution.runtime in {"localai", "lan-localai-worker", "lan-deepseek-worker"} and attempt < 5:
@@ -6690,6 +6984,7 @@ async def call_openai_runtime_stream(
                 "b1_resolved_model": resolution.resolved_model_version,
                 "b1_public_model": resolution.public_alias,
             }
+            await shielded_finalize_stream(cancel_runtime=True)
             yield f"data: {json.dumps(error)}\n\n"
             yield "data: [DONE]\n\n"
         finally:
@@ -6710,6 +7005,7 @@ async def call_open_webui_runtime_stream(
     *,
     conversation_key: str,
     owner_id: str,
+    shared_lease_owner: str | None = None,
 ) -> StreamingResponse:
     async def chunks():
         state, previous = register_open_webui_stream(conversation_key)
@@ -6732,6 +7028,7 @@ async def call_open_webui_runtime_stream(
                     owner_id=owner_id,
                     supersede_requested=state.supersede_requested,
                     request_scoped_cancel=True,
+                    shared_lease_owner=shared_lease_owner,
                 )
             )
             heartbeat_at = monotonic() + 10.0
@@ -7409,7 +7706,7 @@ async def admin_status(
         "admission": await admission_report(auth.subject_id),
         "acceptance_model_measurements": await acceptance_model_measurement_coverage_snapshot(),
         "queue": await database.job_counts_by_state(),
-        "scheduler_lease": jsonable_encoder(await database.get_scheduler_owner()),
+        "scheduler_lease": jsonable_encoder(scheduler_lease_view(await database.get_scheduler_owner())),
         "runtime_states": jsonable_encoder(await database.list_runtime_states()),
         "runtimes": {
             "localai": settings.localai_url,
@@ -7424,7 +7721,7 @@ async def build_admin_metrics_payload(limit: int = 500) -> dict[str, Any]:
     jobs = await database.list_jobs(limit=limit)
     state_counts = await database.job_counts_by_state()
     runtime_states = await database.list_runtime_states()
-    scheduler_lease = await database.get_scheduler_owner()
+    scheduler_lease = scheduler_lease_view(await database.get_scheduler_owner())
     agent_metrics, agent_error = await runtime_agent_get("/v1/metrics")
     return jsonable_encoder(
         build_observability_report(
@@ -9525,7 +9822,10 @@ def require_lan_worker_only_manifest(manifest: Any) -> None:
         raise HTTPException(status_code=422, detail="LAN worker adoption requires at least one dedicated model alias")
     if not re.fullmatch(r"[0-9a-f]{40}", manifest.source.revision):
         raise HTTPException(status_code=422, detail="LAN worker adoption requires a full immutable 40-character source revision")
-    allowed_file_counts = {1, 2} if manifest.preferred_runtime == "lan-localai-worker" else {4, 5}
+    # The managed llama.cpp LAN runtime supports the historical four-shard
+    # DeepSeek artifacts, immutable single-file Qwen35-family GGUFs, and a
+    # single-file GGUF paired with one immutable chat-template artifact.
+    allowed_file_counts = {1, 2} if manifest.preferred_runtime == "lan-localai-worker" else {1, 2, 4, 5}
     if len(manifest.files) not in allowed_file_counts:
         raise HTTPException(status_code=422, detail="LAN worker artifact count does not match the selected managed runtime")
 
@@ -10993,7 +11293,7 @@ async def admin_scheduler_lease_get(authorization: str | None = Header(default=N
     auth = await authenticate(authorization)
     require_scope(auth, "runtimes:read")
     row = await database.get_scheduler_owner()
-    return {"lease": jsonable_encoder(row)}
+    return {"lease": jsonable_encoder(scheduler_lease_view(row))}
 
 
 @app.get("/admin/scheduler/reconciliation")
@@ -15507,6 +15807,123 @@ async def admin_model_tool_definition_delete(name: str, authorization: str | Non
     return {"deleted": public_model_tool_definition(row), "registry": await public_model_tool_registry(auth, include_disabled_custom=True)}
 
 
+@app.put("/v1/agent-runs/{id}/lease")
+async def agent_run_lease_put(
+    payload: AgentRunLeaseRequest,
+    run_id: str = ApiPath(alias="id"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Acquire or renew one scheduler-aware external coding-agent run."""
+    auth = await authenticate(authorization)
+    require_scope(auth, "inference:write")
+    require_not_in_maintenance("agent-run/lease")
+    normalized_run_id = validate_agent_run_id(run_id)
+    assert normalized_run_id is not None
+    resolution = resolve_catalog_alias_for_modalities_auth(
+        payload.model,
+        {"llm", "vlm"},
+        auth,
+        payload.runtime_policy,
+        operation="chat",
+    )
+    require_openai_forwarding(resolution, "chat")
+    if not resolution.requires_gpu:
+        raise HTTPException(status_code=422, detail="agent-run leases apply only to managed GPU models")
+    await require_gpu_scheduler_admission(resolution, auth.subject_id)
+    owner = agent_run_scheduler_owner(auth.subject_id, normalized_run_id, resolution)
+    ttl_seconds = max(30, settings.sync_inference_lease_ttl_seconds)
+    lease = await database.acquire_scheduler_owner(owner, ttl_seconds)
+    if not lease.get("acquired"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "GPU scheduler lease is held by another owner",
+                "type": "scheduler_busy",
+                "retryable": True,
+                "run_id": normalized_run_id,
+            },
+            headers={"Retry-After": "1"},
+        )
+    try:
+        await await_with_inference_lease_renewal(
+            owner,
+            "agent-run-heartbeat",
+            prepare_sync_gpu_runtime(resolution, "agent-run-heartbeat"),
+        )
+    except RuntimePreparationError as exc:
+        await release_inference_lease(owner)
+        detail = runtime_prepare_error_detail(exc, resolution, "agent-run-heartbeat")
+        raise HTTPException(
+            status_code=503,
+            detail=detail,
+            headers={"Retry-After": "1"} if detail["retryable"] else None,
+        ) from exc
+    except Exception:
+        await release_inference_lease(owner)
+        raise
+    current = scheduler_lease_view(await database.get_scheduler_owner())
+    return {
+        "status": "active",
+        "run_id": normalized_run_id,
+        "model": resolution.public_alias,
+        "runtime": resolution.runtime,
+        "resolved_model": resolution.resolved_model_version,
+        "heartbeat_interval_seconds": agent_run_heartbeat_seconds(),
+        "lease_expires_at": jsonable_encoder((current or {}).get("lease_expires_at")),
+        "renewed": bool((lease.get("redis_lease") or {}).get("renewed")),
+    }
+
+
+@app.delete("/v1/agent-runs/{id}/lease")
+async def agent_run_lease_delete(
+    run_id: str = ApiPath(alias="id"),
+    model: str = Query(min_length=1, max_length=128),
+    runtime_policy: str = Query(default="any"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Release only the caller/model-bound run lease; never another owner."""
+    auth = await authenticate(authorization)
+    require_scope(auth, "inference:write")
+    normalized_run_id = validate_agent_run_id(run_id)
+    assert normalized_run_id is not None
+    resolution = resolve_catalog_alias_for_modalities_auth(
+        model,
+        {"llm", "vlm"},
+        auth,
+        runtime_policy,
+        operation="chat",
+    )
+    expected_owner = agent_run_scheduler_owner(auth.subject_id, normalized_run_id, resolution)
+    current = scheduler_lease_view(await database.get_scheduler_owner())
+    if not isinstance(current, dict) or current.get("owner") != expected_owner:
+        return {
+            "status": "released",
+            "run_id": normalized_run_id,
+            "model": resolution.public_alias,
+            "released": True,
+            "already_inactive": True,
+        }
+    if current.get("active") is not True:
+        return {
+            "status": "released",
+            "run_id": normalized_run_id,
+            "model": resolution.public_alias,
+            "released": True,
+            "already_inactive": True,
+        }
+    with suppress(Exception):
+        await mark_sync_gpu_runtime_idle(resolution, "agent-run-release")
+    released = await database.release_scheduler_owner(expected_owner)
+    did_release = bool((released or {}).get("released"))
+    return {
+        "status": "released" if did_release else "conflict",
+        "run_id": normalized_run_id,
+        "model": resolution.public_alias,
+        "runtime": resolution.runtime,
+        "released": did_release,
+    }
+
+
 @app.post("/v1/open-webui/chat/cancel")
 async def cancel_open_webui_chat(
     payload: OpenWebUIChatCancelRequest,
@@ -15527,6 +15944,7 @@ async def chat_completions(
     payload: ChatCompletionRequest,
     authorization: str | None = Header(default=None),
     agent_conversation: str | None = Header(default=None, alias="X-B1-Agent-Conversation"),
+    agent_run: str | None = Header(default=None, alias="X-B1-Agent-Run"),
     open_webui_chat_id: str | None = Header(default=None, alias="X-B1-OpenWebUI-Chat-Id"),
 ) -> Response:
     auth = await authenticate(authorization)
@@ -15535,6 +15953,13 @@ async def chat_completions(
     open_webui_conversation_key = trusted_open_webui_conversation_key(open_webui_chat_id, auth)
     resolution = resolve_catalog_alias_for_modalities_auth(payload.model, {"llm", "vlm"}, auth, payload.runtime_policy, operation="chat")
     require_openai_forwarding(resolution, "chat")
+    agent_run_id = validate_agent_run_id(agent_run)
+    agent_run_owner = await require_active_agent_run_lease(agent_run_id, auth, resolution)
+    agent_run_call_options = (
+        {"shared_lease_owner": agent_run_owner}
+        if agent_run_owner is not None
+        else {}
+    )
     dumped_payload = payload.model_dump(exclude_none=True)
     open_webui_web_tools = (
         trusted_open_webui_web_tools(dumped_payload)
@@ -15555,6 +15980,7 @@ async def chat_completions(
     runtime_payload = prepend_agent_transcript(runtime_payload, transcript)
     runtime_payload = inject_gpt_oss_reasoning_effort(runtime_payload, await gpt_oss_reasoning_effort(payload, resolution))
     runtime_payload = inject_deepseek_quality_policy(runtime_payload, payload, resolution)
+    runtime_payload = inject_laguna_quality_policy(runtime_payload, payload, resolution)
     requested_tools, tool_registry = await requested_b1_model_tools(payload, auth)
     if open_webui_web_tools:
         # OpenWebUI owns the streaming-native continuation for its built-in web
@@ -15604,27 +16030,45 @@ async def chat_completions(
             tool_registry,
             owner_id=auth.subject_id,
             transcript_writer=write_transcript if conversation_id is not None else None,
+            **agent_run_call_options,
         )
         if conversation_id is not None:
             tool_response.headers["X-B1-Agent-Conversation"] = conversation_id
+        tool_response = attach_laguna_quality_policy_metadata(tool_response, runtime_payload, payload, resolution)
         return chat_tool_response_to_stream(tool_response) if payload.stream else tool_response
     if payload.stream:
         if open_webui_conversation_key is not None:
-            return await call_open_webui_runtime_stream(
+            proxied_stream = await call_open_webui_runtime_stream(
                 "/v1/chat/completions",
                 runtime_payload,
                 resolution,
                 "chat",
                 conversation_key=open_webui_conversation_key,
                 owner_id=auth.subject_id,
+                **agent_run_call_options,
             )
-        proxied_stream = await call_openai_runtime_stream("/v1/chat/completions", runtime_payload, resolution, "chat", owner_id=auth.subject_id)
+            return attach_laguna_quality_policy_metadata(proxied_stream, runtime_payload, payload, resolution)
+        proxied_stream = await call_openai_runtime_stream(
+            "/v1/chat/completions",
+            runtime_payload,
+            resolution,
+            "chat",
+            owner_id=auth.subject_id,
+            **agent_run_call_options,
+        )
         if proxied_stream is not None:
-            return proxied_stream
+            return attach_laguna_quality_policy_metadata(proxied_stream, runtime_payload, payload, resolution)
     else:
-        proxied = await call_openai_runtime_json("/v1/chat/completions", runtime_payload, resolution, "chat", owner_id=auth.subject_id)
+        proxied = await call_openai_runtime_json(
+            "/v1/chat/completions",
+            runtime_payload,
+            resolution,
+            "chat",
+            owner_id=auth.subject_id,
+            **agent_run_call_options,
+        )
         if proxied is not None:
-            return proxied
+            return attach_laguna_quality_policy_metadata(proxied, runtime_payload, payload, resolution)
     raise HTTPException(status_code=502, detail=f"runtime {resolution.runtime} did not produce a proxied chat response")
 
 

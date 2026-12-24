@@ -210,6 +210,63 @@ class LanWorkerModelAdoptionTests(unittest.TestCase):
         with self.assertRaisesRegex(HTTPException, "artifact count"):
             main.require_lan_worker_only_manifest(model_lifecycle.parse_uploaded_manifest(payload))
 
+    def test_managed_llama_worker_accepts_single_file_qwen35_gguf(self) -> None:
+        payload = deepseek_manifest_payload()
+        payload.update(
+            {
+                "id": "b1-unsloth-qwen3.8-27b-udq5km-eval",
+                "version": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+                "files": [{
+                    "path": "Qwen3.8-27B-UD-Q5_K_M.gguf",
+                    "sha256": "a" * 64,
+                    "size_bytes": 19_771_509_664,
+                    "format": "gguf",
+                    "quantization": "UD-Q5_K_M",
+                }],
+                "aliases": ["qwen3.8-quality-eval"],
+            }
+        )
+        manifest = model_lifecycle.parse_uploaded_manifest(payload)
+        main.require_lan_worker_only_manifest(manifest)
+
+    def test_managed_llama_worker_accepts_gguf_with_attested_chat_template(self) -> None:
+        payload = deepseek_manifest_payload()
+        payload.update(
+            {
+                "id": "b1-ornith-ai-ornith-1.5-q8-official-template-eval",
+                "version": "fbbaed45-official-template-10fbf86f-t1",
+                "files": [
+                    {
+                        "path": "Ornith-1.5-35B-Q8_0.gguf",
+                        "sha256": "a" * 64,
+                        "size_bytes": 37_802_149_120,
+                        "format": "gguf",
+                        "quantization": "Q8_0",
+                    },
+                    {
+                        "path": "chat_template.jinja",
+                        "sha256": "b" * 64,
+                        "size_bytes": 7_536,
+                        "format": "jinja",
+                    },
+                ],
+                "aliases": ["ornith-1.5-official-template-eval"],
+            }
+        )
+        manifest = model_lifecycle.parse_uploaded_manifest(payload)
+        main.require_lan_worker_only_manifest(manifest)
+
+        payload["files"].append(
+            {
+                "path": "unsupported-third-file.json",
+                "sha256": "c" * 64,
+                "size_bytes": 1,
+                "format": "json",
+            }
+        )
+        with self.assertRaisesRegex(HTTPException, "artifact count"):
+            main.require_lan_worker_only_manifest(model_lifecycle.parse_uploaded_manifest(payload))
+
     def test_deepseek_attestation_requires_runtime_and_backend_identity(self) -> None:
         manifest = model_lifecycle.parse_uploaded_manifest(deepseek_manifest_payload())
 

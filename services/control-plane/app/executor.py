@@ -73,7 +73,9 @@ PauseCheck = Callable[[], bool | Awaitable[bool]]
 
 
 class RuntimePreparationError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        self.retryable = bool(retryable)
+        super().__init__(message)
 
 
 class LipsyncInputRejectedError(ValueError):
@@ -1240,7 +1242,9 @@ class GpuJobRunner:
             result = await self.post_runtime_control(runtime, "load", self.runtime_control_payload(job))
         except Exception as exc:
             await self.record_runtime_state_for_job(runtime, "load_failed", "loading", job, {"error": exc.__class__.__name__})
-            raise
+            if isinstance(exc, RuntimePreparationError):
+                raise
+            raise RuntimePreparationError(str(exc) or exc.__class__.__name__, retryable=True) from exc
         await self.record_runtime_state_for_job(
             runtime,
             self.runtime_hook_state_status("load", result),
@@ -1257,7 +1261,9 @@ class GpuJobRunner:
             result = await self.post_runtime_control(runtime, "warm", self.runtime_control_payload(job))
         except Exception as exc:
             await self.record_runtime_state_for_job(runtime, "warm_failed", "warming", job, {"error": exc.__class__.__name__})
-            raise
+            if isinstance(exc, RuntimePreparationError):
+                raise
+            raise RuntimePreparationError(str(exc) or exc.__class__.__name__, retryable=True) from exc
         await self.record_runtime_state_for_job(
             runtime,
             self.runtime_hook_state_status("warm", result),
