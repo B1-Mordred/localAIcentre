@@ -12,3 +12,8 @@ __pycache__/
 /tmp
 /artifacts
 /backups
+/.codex-stage/
+.env.orig
+.env.pre-*
+*.pre-*
+*.bak

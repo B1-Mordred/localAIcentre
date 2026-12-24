@@ -93,6 +93,11 @@ def scan_file(path: Path, root: Path) -> list[dict[str, object]]:
         if line_allowed(line):
             continue
         for name, pattern in SECRET_PATTERNS:
+            # A Python attribute reference is not a literal environment value.
+            if name == "generic-env-assignment" and path.suffix == ".py" and re.fullmatch(
+                r"\s*\w+\s*=\s*self\.\w+\s*", line
+            ):
+                continue
             if pattern.search(line):
                 findings.append(
                     {
@@ -133,7 +138,8 @@ def main() -> int:
             print(f"{finding['path']}:{finding['line']}: {finding['rule']}: {finding['excerpt']}")
     if findings:
         return 1
-    print("secret scan OK")
+    if not args.json:
+        print("secret scan OK")
     return 0
 
 

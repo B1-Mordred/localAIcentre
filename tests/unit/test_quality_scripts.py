@@ -217,6 +217,17 @@ class SbomGenerationTests(unittest.TestCase):
 
 
 class SecretScannerTests(unittest.TestCase):
+    def test_python_attribute_reference_is_not_a_literal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reference = "token = self.runtime_control_token"
+            (root / "runner.py").write_text(reference + "\n" + "token = '" + "B" * 32 + "'", encoding="utf-8")
+            (root / "settings.env").write_text(reference, encoding="utf-8")
+            findings = secret_scan.scan(root)
+        self.assertEqual(
+            {(item["path"], item["line"]) for item in findings}, {("runner.py", 2), ("settings.env", 1)}
+        )
+
     def test_detects_real_looking_tokens_without_committing_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
