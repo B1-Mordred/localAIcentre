@@ -1,0 +1,6 @@
+# Isolated rollout on the previously qualified worker; no dependency changes.
+FROM b1-ai-hub/facefusion-worker:3.8.3-b1-p40-v0.3.0@sha256:2852f2bc51735c7ef77ae91f0b9842445305afde29f5b0aaa0f0be995e3f427e
+COPY --chmod=0755 b1-facefusion-supervisor.py /usr/local/libexec/b1-facefusion-supervisor.py
+COPY --chmod=0444 reader-limits.patch /tmp/reader-limits.patch
+RUN patch --batch --forward --fuzz=0 -d /facefusion -p1 < /tmp/reader-limits.patch \
+    && chmod -R a-w /facefusion

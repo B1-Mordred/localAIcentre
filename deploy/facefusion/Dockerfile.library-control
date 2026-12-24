@@ -1,0 +1,2 @@
+FROM b1-ai-hub/control-plane:ff-lease-20261219-r2@sha256:afab943561e6059901915048714822cca145f826f42035f946bc8dc55c43f63c
+COPY --chmod=0644 main.py facefusion_library.html /app/app/

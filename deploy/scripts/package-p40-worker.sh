@@ -16,6 +16,9 @@ mkdir -p "$TMP/b1-p40-worker/deploy"
 cp -a "$REPO_ROOT/deploy/localai" "$TMP/b1-p40-worker/deploy/localai"
 cp -a "$REPO_ROOT/deploy/deepseek-v4" "$TMP/b1-p40-worker/deploy/deepseek-v4"
 cp -a "$REPO_ROOT/deploy/pinokio" "$TMP/b1-p40-worker/deploy/pinokio"
+cp -a "$REPO_ROOT/deploy/facefusion" "$TMP/b1-p40-worker/deploy/facefusion"
+find "$TMP/b1-p40-worker/deploy/facefusion" -type d -name __pycache__ -prune -exec rm -rf {} +
+find "$TMP/b1-p40-worker/deploy/facefusion" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 find "$TMP/b1-p40-worker/deploy/localai" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$TMP/b1-p40-worker/deploy/deepseek-v4" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$TMP/b1-p40-worker/deploy/localai" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete

@@ -1,9 +1,35 @@
+{
+	log default {
+		format filter {
+			request>uri regexp "^(/(?:facefusion/ui/)?gradio_api/file(?:=|%3[Dd])).*$" "${1}REDACTED"
+		}
+	}
+}
+
 {$B1_P40_WORKER_HOSTNAME:p40-worker.b1.germering}:443 {
 	tls internal
 	encode zstd gzip
 
 	@allowed remote_ip {$B1_P40_ALLOWED_REMOTE_IPS}
 	handle @allowed {
+		handle_path /facefusion/ui/* {
+			forward_auth facefusion-worker:8090 {
+				uri /auth
+			}
+			reverse_proxy facefusion-worker:7860 {
+				header_up -Authorization
+				header_up Host {http.request.header.X-B1-Public-Host}
+				header_up X-Forwarded-Host {http.request.header.X-B1-Public-Host}
+				header_up X-Forwarded-Proto https
+				header_up X-Forwarded-Port 443
+				header_up -X-B1-Public-Host
+			}
+		}
+
+		handle_path /facefusion/* {
+			reverse_proxy facefusion-worker:8090
+		}
+
 		@pinokio_app path_regexp pinokio_app ^/pinokio/app/([0-9]{4,5})(/.*)$
 		handle @pinokio_app {
 			forward_auth pinokio-worker:8090 {

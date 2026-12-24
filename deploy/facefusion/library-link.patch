@@ -1,0 +1,8 @@
+--- a/facefusion/uis/layouts/default.py
++++ b/facefusion/uis/layouts/default.py
+@@ -11,4 +11,5 @@
+ def render() -> gradio.Blocks:
+ 	with gradio.Blocks() as layout:
++		gradio.HTML('<a href="/b1/facefusion/library" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Video Library &amp; Uploads ↗</a>')
+ 		with gradio.Row():
+ 			with gradio.Column(scale = 4):

@@ -19,6 +19,7 @@ services:
     networks:
       - worker
       - pinokio
+      - facefusion
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -182,7 +183,68 @@ services:
         max-size: 20m
         max-file: "5"
 
+  facefusion-worker:
+    # Reap orphaned FFmpeg children when the managed UI exits.
+    profiles: [facefusion]
+    init: true
+    build:
+      context: ${B1_P40_FACEFUSION_BUILD_CONTEXT:-./deploy/facefusion}
+      dockerfile: Dockerfile
+    image: b1-ai-hub/facefusion-worker:3.8.3-b1-p40-v0.3.1-r2@sha256:adbea3d9087365364a2b299fc9575ea742ac4e43258a2080ec19fd2f84be69b3
+    restart: unless-stopped
+    gpus: all
+    # Keep the existing P40 device access explicit in the container cgroup.
+    devices:
+      - /dev/nvidia0:/dev/nvidia0:rw
+      - /dev/nvidiactl:/dev/nvidiactl:rw
+      - /dev/nvidia-uvm:/dev/nvidia-uvm:rw
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools:rw
+    read_only: true
+    user: "0:0"
+    mem_limit: 32g
+    memswap_limit: 32g
+    pids_limit: 1024
+    stop_grace_period: 60s
+    environment:
+      B1_RUNTIME_CONTROL_TOKEN_FILE: /run/secrets/runtime_control_token
+      B1_FACEFUSION_MAX_LEASE_HORIZON_SECONDS: ${B1_FACEFUSION_MAX_LEASE_HORIZON_SECONDS:-300}
+      B1_FACEFUSION_START_TIMEOUT_SECONDS: ${B1_FACEFUSION_START_TIMEOUT_SECONDS:-600}
+      NVIDIA_VISIBLE_DEVICES: ${B1_P40_NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/data/facefusion:/data
+      - ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/${B1_P40_FACEFUSION_ASSET_VERSION:-facefusion-3.8.3-liveportrait-v1}/.assets:/facefusion/.assets:ro
+      - ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/secrets/runtime_control_token:/run/secrets/runtime_control_token:ro
+    tmpfs:
+      - /tmp:size=4g,mode=1777
+      - /run:size=64m,mode=755
+      - /facefusion/.caches:size=1g,uid=1000,gid=1000,mode=0700
+    networks:
+      - facefusion
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - KILL
+      - SETGID
+      - SETUID
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/healthz"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    logging:
+      driver: local
+      options:
+        max-size: 20m
+        max-file: "5"
+
 networks:
+  facefusion:
+    driver: bridge
+    internal: true
   worker:
     driver: bridge
     internal: false

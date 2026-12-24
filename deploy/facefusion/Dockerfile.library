@@ -1,0 +1,6 @@
+FROM b1-ai-hub/facefusion-worker:3.8.3-b1-p40-v0.2.0-r2@sha256:ddcf21f050ef712e070c7fed2f1eab0333d1057106c9606bdd8eae81f8547577
+COPY --chmod=0444 b1_media.py /usr/local/libexec/b1_media.py
+COPY --chmod=0444 b1_render.py /facefusion/facefusion/b1_render.py
+COPY --chmod=0755 b1-facefusion-supervisor.py /usr/local/libexec/b1-facefusion-supervisor.py
+COPY --chmod=0444 library-link.patch /tmp/library-link.patch
+RUN patch --batch --forward --fuzz=0 -d /facefusion -p1 < /tmp/library-link.patch && chmod -R a-w /facefusion

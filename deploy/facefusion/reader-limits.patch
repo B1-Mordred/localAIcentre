@@ -1,0 +1,208 @@
+--- a/facefusion/ffmpeg.py
++++ b/facefusion/ffmpeg.py
+@@ -1,5 +1,6 @@
+ import os
+ import subprocess
+-import tempfile
++import tempfile
++from pathlib import Path
+ from functools import partial
+ from typing import List, Optional, cast
+@@ -73,15 +74,32 @@
+ 
+ 
+-def create_video_reader(video_path : str, frame_number : int, video_metadata : VideoReaderMetadata) -> subprocess.Popen[bytes]:
+-	commands = ffmpeg_builder.chain(
+-		ffmpeg_builder.seek_to(frame_number / video_metadata.get('fps')),
+-		ffmpeg_builder.set_input(video_path),
+-		ffmpeg_builder.restrict_color_transfer(video_metadata.get('color_transfer')),
+-		ffmpeg_builder.prevent_frame_drop(),
+-		ffmpeg_builder.enforce_pixel_format('bgr24'),
+-		ffmpeg_builder.set_output_format('rawvideo'),
+-		ffmpeg_builder.cast_stream()
+-	)
+-
++def check_reader_budget() -> None:
++	# Leave room for supervisor/health/media requests and a bounded new reader.
++	# The managed worker uses a private cgroup v2 namespace, not per-UID limits.
++	cgroup = Path('/sys/fs/cgroup')
++	try:
++		limit = (cgroup / 'pids.max').read_text().strip()
++		if limit != 'max' and int(limit) - int((cgroup / 'pids.current').read_text()) < 128 + 32:
++			raise RuntimeError('FaceFusion video reader busy: insufficient container thread capacity')
++	except FileNotFoundError:
++		# Standalone installations without a pids controller still use fixed limits.
++		pass
++
++
++def create_video_reader(video_path : str, frame_number : int, video_metadata : VideoReaderMetadata) -> subprocess.Popen[bytes]:
++	check_reader_budget()
++	commands = ffmpeg_builder.chain(
++		ffmpeg_builder.seek_to(frame_number / video_metadata.get('fps')),
++		ffmpeg_builder.set_thread_count(4),
++		[ '-filter_threads', '2' ],
++		ffmpeg_builder.set_input(video_path),
++		ffmpeg_builder.set_thread_count(1),
++		ffmpeg_builder.restrict_color_transfer(video_metadata.get('color_transfer')),
++		ffmpeg_builder.prevent_frame_drop(),
++		ffmpeg_builder.enforce_pixel_format('bgr24'),
++		ffmpeg_builder.set_output_format('rawvideo'),
++		ffmpeg_builder.cast_stream()
++	)
++
+ 	return open_ffmpeg(commands)
+ 
+--- a/facefusion/video_manager.py
++++ b/facefusion/video_manager.py
+@@ -1,4 +1,6 @@
+ import hashlib
+-import uuid
++import uuid
++from contextlib import contextmanager
++from threading import RLock
+ from io import BufferedReader
+ from typing import Optional, cast
+@@ -17,20 +19,57 @@
+ 
+ 
+-def get_reader(video_path : str, context : str) -> VideoReader:
+-	reader_id = hashlib.sha1((video_path + '_' + context).encode()).hexdigest()
+-
+-	if reader_id not in VIDEO_POOL_SET.get('reader'):
+-		video_metadata = ffprobe.extract_static_video_metadata(video_path)
+-
+-		VIDEO_POOL_SET['reader'][reader_id] =\
+-		{
+-			'id': reader_id,
+-			'file_path': video_path,
+-			'process': ffmpeg.create_video_reader(video_path, 0, video_metadata),
+-			'metadata': video_metadata,
+-			'frame_number': 0
+-		}
+-
+-	return VIDEO_POOL_SET.get('reader').get(reader_id)
++# A reader owns a single mutable pipe cursor. Protect the entire operation,
++# not just lookup: no seek, eviction or target change may race a frame read.
++READER_LOCK = RLock()
++MAX_READERS = 2  # one single-frame and one window reader for the current video
++
++
++def discard_reader(reader_id : str) -> None:
++	reader = VIDEO_POOL_SET['reader'].pop(reader_id)
++	close_video_reader(reader)
++	frame_store.clear_frames(reader_id)
++
++
++def clear_video_readers() -> None:
++	with READER_LOCK:
++		for reader_id in list(VIDEO_POOL_SET['reader']):
++			discard_reader(reader_id)
++
++
++@contextmanager
++def use_reader(video_path : str, context : str):
++	with READER_LOCK:
++		reader = get_reader(video_path, context)
++		try:
++			yield reader
++		except BaseException:
++			# A failed seek can leave the old pipe closed.
++			discard_reader(reader['id'])
++			raise
++
++
++def get_reader(video_path : str, context : str) -> VideoReader:
++	reader_id = hashlib.sha1((video_path + '_' + context).encode()).hexdigest()
++
++	readers = VIDEO_POOL_SET['reader']
++	for key, reader in list(readers.items()):
++		if reader['file_path'] != video_path or reader['process'].poll() not in (None, 0):
++			discard_reader(key)
++
++	if reader_id not in readers:
++		if len(readers) >= MAX_READERS:
++			discard_reader(next(iter(readers)))
++		video_metadata = ffprobe.extract_static_video_metadata(video_path)
++
++		VIDEO_POOL_SET['reader'][reader_id] =\
++		{
++			'id': reader_id,
++			'file_path': video_path,
++			'process': ffmpeg.create_video_reader(video_path, 0, video_metadata),
++			'metadata': video_metadata,
++			'frame_number': 0
++		}
++
++	return VIDEO_POOL_SET.get('reader').get(reader_id)
+ 
+ 
+@@ -112,6 +151,11 @@
+ 
+ def close_video_reader(video_reader : VideoReader) -> None:
+-	video_reader.get('process').kill()
+-	video_reader.get('process').wait()
++	process = video_reader['process']
++	if process.poll() is None:
++		process.kill()
++	process.wait()
++	for pipe in (process.stdin, process.stdout):
++		if pipe is not None:
++			pipe.close()
+ 
+ 
+@@ -145,11 +189,7 @@
+ 
+-def clear_video_pool() -> None:
+-	for video_reader in VIDEO_POOL_SET.get('reader').values():
+-		close_video_reader(video_reader)
+-		frame_store.clear_frames(video_reader.get('id'))
+-
+-	for video_writer in VIDEO_POOL_SET.get('writer').values():
+-		close_video_writer(video_writer)
+-
+-	VIDEO_POOL_SET['reader'].clear()
+-	VIDEO_POOL_SET['writer'].clear()
++def clear_video_pool() -> None:
++	clear_video_readers()
++	for video_writer in VIDEO_POOL_SET.get('writer').values():
++		close_video_writer(video_writer)
++
++	VIDEO_POOL_SET['writer'].clear()
+--- a/facefusion/vision.py
++++ b/facefusion/vision.py
+@@ -78,7 +78,5 @@
+ def read_video_frame(video_path : str, frame_number : int = 0) -> Optional[VisionFrame]:
+ 	if is_video(video_path):
+-		video_reader = video_manager.get_reader(video_path, 'read_video_frame')
+-
+-		with thread_semaphore():
++		with thread_semaphore(), video_manager.use_reader(video_path, 'read_video_frame') as video_reader:
+ 			video_manager.conditional_seek_video_reader(video_reader, frame_number)
+ 			return video_manager.read_video_frame(video_reader)
+@@ -93,6 +91,5 @@
+ 
+ 	if is_video(video_path):
+-		with thread_lock():
+-			video_reader = video_manager.get_reader(video_path, 'select_video_frames')
++		with thread_lock(), video_manager.use_reader(video_path, 'select_video_frames') as video_reader:
+ 			frame_set = video_manager.read_video_frames(video_reader, max(frame_start, 0), frame_end)
+ 
+--- a/facefusion/uis/components/target.py
++++ b/facefusion/uis/components/target.py
+@@ -3,5 +3,5 @@
+ import gradio
+ 
+-from facefusion import state_manager, translator
++from facefusion import state_manager, translator, video_manager
+ from facefusion.face_store import clear_faces
+ from facefusion.filesystem import is_image, is_video
+@@ -52,5 +52,8 @@
+ 
+ def update(file : File) -> Tuple[gradio.Image, gradio.Video]:
+-	clear_faces()
++	clear_faces()
++	# Drop previews on replacement, clear and video-to-image transitions.
++	# A writer may be serving a render; never clear the full pool here.
++	video_manager.clear_video_readers()
+ 
+ 	if file and is_image(file.name):

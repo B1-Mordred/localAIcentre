@@ -1,0 +1,96 @@
+--- a/facefusion/jobs/job_runner.py
++++ b/facefusion/jobs/job_runner.py
+@@ -5,4 +5,8 @@
+ 
+ 
++from facefusion import b1_render
++
++
++@b1_render.track_job
+ def run_job(job_id : str, process_step : ProcessStep) -> bool:
+ 	queued_job_ids = job_manager.find_job_ids('queued')
+--- a/facefusion/workflows/to_video.py
++++ b/facefusion/workflows/to_video.py
+@@ -7,4 +7,5 @@
+ from tqdm import tqdm
+ 
++from facefusion import b1_render
+ from facefusion import content_analyser, ffmpeg, logger, process_manager, state_manager, translator, video_manager
+ from facefusion.common_helper import get_first, get_middle
+@@ -79,4 +80,5 @@
+ 						future.result()
+ 						progress.update()
++						b1_render.progress()
+ 
+ 		for processor_module in get_processors_modules(state_manager.get_item('processors')):
+@@ -149,4 +151,5 @@
+ 						video_manager.write_video_frame(video_writer, future.result())
+ 						progress.update()
++						b1_render.progress()
+ 
+ 		if not video_manager.close_video_writer(video_writer):
+--- a/facefusion/ffmpeg.py
++++ b/facefusion/ffmpeg.py
+@@ -8,4 +8,5 @@
+ 
+ import facefusion.choices
++from facefusion import b1_render
+ from facefusion import ffmpeg_builder, ffprobe, logger, process_manager, state_manager, translator, vision
+ from facefusion.filesystem import get_file_format, remove_file
+@@ -42,4 +43,6 @@
+ 
+ def update_progress(progress : tqdm, frame_number : int) -> None:
++	if frame_number > progress.n:
++		b1_render.progress()
+ 	progress.update(frame_number - progress.n)
+ 
+--- a/facefusion/uis/ui_helper.py
++++ b/facefusion/uis/ui_helper.py
+@@ -1,3 +1,4 @@
+ import hashlib
++import uuid
+ import os
+ from typing import Optional
+@@ -22,4 +23,6 @@
+ 	if is_image(target_path) or is_video(target_path):
+ 		output_file_name = hashlib.sha1(str(state_manager.get_state()).encode()).hexdigest()[:8]
++		if output_directory_path == '/data/output':
++			output_file_name += '-' + uuid.uuid4().hex[:12]
+ 		target_file_extension = get_file_extension(target_path)
+ 		return os.path.join(output_directory_path, output_file_name + target_file_extension)
+--- a/facefusion/jobs/job_manager.py
++++ b/facefusion/jobs/job_manager.py
+@@ -13,5 +13,6 @@
+ JOBS_PATH : Optional[str] = None
++RECOVERED_PATHS = set()
+ 
+ 
+ def init_jobs(jobs_path : str) -> bool:
+ 	global JOBS_PATH
+@@ -24,5 +25,11 @@
+ 	if not all(is_directory(status_path) for status_path in job_status_paths):
+ 		return False
+-	return recover_interrupted_jobs()
++	# Gradio re-enters init_jobs on submit; only reconcile at startup.
++	path = os.path.realpath(jobs_path)
++	if path not in RECOVERED_PATHS:
++		if not recover_interrupted_jobs():
++			return False
++		RECOVERED_PATHS.add(path)
++	return True
+ 
+ 
+--- a/facefusion/uis/components/instant_runner.py
++++ b/facefusion/uis/components/instant_runner.py
+@@ -81,6 +81,11 @@
+ 	if job_manager.init_jobs(state_manager.get_item('jobs_path')):
+ 		create_and_run_job(step_args)
+ 		state_manager.set_item('output_path', output_path)
++	# Only hand the finished file to Gradio. Never expose the output directory.
++	from facefusion.b1_render import preview_path
++	if is_image(step_args.get('output_path')) or is_video(step_args.get('output_path')):
++		step_args = dict(step_args)
++		step_args['output_path'] = preview_path(step_args['output_path'])
+ 	if is_image(step_args.get('output_path')):
+ 		return gradio.Button(visible = True), gradio.Button(visible = False), gradio.Image(value = step_args.get('output_path'), visible = True), gradio.Video(value = None, visible = False)
+ 	if is_video(step_args.get('output_path')):

@@ -56,6 +56,18 @@ fi
 
 ROOT="${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}"
 
+if [[ ",${COMPOSE_PROFILES:-}," == *,facefusion,* ]]; then
+  if [[ -z "${B1_P40_FACEFUSION_BUILD_CONTEXT:-}" && ! -d "$SCRIPT_DIR/deploy/facefusion" ]]; then
+    export B1_P40_FACEFUSION_BUILD_CONTEXT="../facefusion"
+  fi
+  version="${B1_P40_FACEFUSION_ASSET_VERSION:-facefusion-3.8.3-liveportrait-v1}"
+  if [[ ! -r "$ROOT/models/media/versions/$version/.assets/.b1-asset-manifest.json" ]]; then
+    printf 'ERROR: provision the read-only FaceFusion asset view first (see deploy/facefusion/README.md).\n' >&2
+    exit 1
+  fi
+  install -d -m 0700 -o 1000 -g 1000 "$ROOT/data/facefusion" "$ROOT/data/facefusion"/{cache,home,jobs,output,temp}
+fi
+
 log "Checking NVIDIA GPU visibility"
 nvidia-smi -L
 
