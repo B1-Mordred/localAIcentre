@@ -1,0 +1,75 @@
+/* WanGP's Blue Sky controls with B1 navigation and a crop-accurate viewer. */
+gradio-app .gradio-container { max-width:1200px !important; margin:0 auto !important; padding:16px 32px 32px !important; }
+.gradio-container main.app { padding:0 !important; }
+.gradio-container, .gradio-container :is(h1,h2,input,textarea,button,label) { --font:system-ui,sans-serif;
+  font-family:system-ui,sans-serif !important; --body-text-color-subdued:#475569; }
+.dark .gradio-container { --body-text-color-subdued:#cbd5e1; }
+#queue { background:#205786; font-weight:600; color:white; border:1px solid #205786; }
+#queue:hover:not(:disabled) { background:#153956; }
+#queue:disabled { background:#475569; }
+#random { align-self:flex-end; }
+#size label { min-height:44px; }
+#size label:has(input:checked) { background-color:#205786 !important; color:white; }
+.gradio-container input::placeholder, .gradio-container textarea::placeholder { color:var(--body-text-color-subdued); }
+footer:not(#credits) { display:none !important; }
+#mast, #summary, #actions, #bar, #viewheading { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+#mast { border-bottom:1px solid var(--border-color-primary); padding-bottom:8px; margin-bottom:24px; }
+#mast a, .link { color:var(--link-text-color); text-decoration:underline; text-underline-offset:4px; }
+#mast a, #actions a, #history button, .link, #canvas button { min-height:44px; cursor:pointer; }
+#mast a, #actions a { display:inline-flex; align-items:center; }
+#mast span { padding:0 8px; color:var(--body-text-color-subdued); }
+.gradio-container h1 { font-size:30px; font-weight:600; line-height:1.25; margin:0 0 8px; }
+.gradio-container h2 { font-size:20px; font-weight:600; line-height:1.25; }
+.gradio-container :is(.hint,.description,#time,#credits) { font-size:14px; color:var(--body-text-color-subdued); }
+#canvas { gap:32px; align-items:flex-start; margin:8px 0 16px; }
+#editor, #viewer { gap:16px; align-self:flex-start; min-width:min(100%,280px) !important; }
+#picture { display:block; font-size:16px; font-weight:600; }
+#picture[hidden] { display:none !important; }
+#modes { display:flex; gap:4px; background:var(--background-fill-secondary); padding:4px;
+  border:1px solid var(--border-color-primary); border-radius:12px; }
+#modes button { flex:1; font-weight:600; font-size:15px; color:var(--body-text-color); border-radius:8px; }
+#modes button[aria-pressed=true] { background:#205786; color:white; }
+#modes button:not(:disabled):hover { box-shadow:inset 0 0 0 2px var(--primary-500); }
+#modes:has(+ #picture:not([hidden])) { margin-bottom:16px; }
+#picture .hint { margin-left:8px; font-weight:400; }
+#upload { display:block; width:100%; margin-top:8px; font:inherit; font-size:14px; }
+#upload::file-selector-button, #actions .secondary, #history-items button { cursor:pointer; color:var(--body-text-color);
+  background:var(--block-background-fill); padding:8px 16px; border:1px solid var(--border-color-primary);
+  border-radius:8px; min-height:44px; font-weight:500; text-decoration:none; }
+#upload::file-selector-button { margin-right:12px; }
+#screen { display:grid; position:relative; margin:8px 0 16px; background:#102333; color:#f1f5f9; border-radius:12px;
+  overflow:hidden; width:100%; }
+#screen :is(img,video) { width:100%; height:100%; position:absolute; inset:0; object-fit:contain; }
+#screen #image { object-fit:cover; }
+#empty { display:grid; place-content:center; text-align:center; gap:8px; padding:24px; }
+#empty b { color:#f1f5f9; font-size:20px; letter-spacing:0.02em; }
+#empty span { color:#cbd5e1; }
+#issue { color:#b42318; font-weight:500; line-height:1.55; }
+.dark #issue { color:#ffb4a9; }
+#status { font-weight:600; }
+#time { font-variant-numeric:tabular-nums; }
+#progress .progress-heading, #progress .progress-details { display:none !important; }
+#progress .wangp-progress { display:block; min-height:0 !important; padding:0; height:12px !important; }
+#progress .progress-track { width:100%; height:12px !important; min-height:0 !important; }
+#progress .progress-fill { background:#205786; }
+#progress { min-height:0; }
+#progress .progress-label { display:none; }
+#actions { justify-content:flex-start; flex-wrap:wrap; }
+#actions [hidden], #screen [hidden], #viewheading [hidden] { display:none !important; }
+#canvas button:disabled { opacity:.65; cursor:default; }
+#history { border-top:1px solid var(--border-color-primary); padding-top:16px; }
+#history-items { display:grid; gap:8px; margin-top:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,328px),1fr)); }
+#history-items button { text-align:left; font-size:14px; }
+#credits { display:block; margin-top:16px; }
+#actions .secondary:hover, #history button:hover { border-color:var(--primary-500); }
+.gradio-container :is(a,button,input,textarea):focus-visible { outline:3px solid var(--primary-500); outline-offset:2px; }
+@media (max-width:760px) {
+  gradio-app .gradio-container { padding:8px 10px 24px !important; }
+  #editor, #viewer { width:100%; flex-basis:100% !important; }
+  #summary { flex-wrap:wrap; gap:4px; }
+  #mast a { white-space:nowrap; }
+  #size label { width:100%; }
+  #canvas { gap:16px; }
+  #mast { font-size:14px; gap:8px; margin-bottom:16px; }
+  #mast span { padding:0; }
+}

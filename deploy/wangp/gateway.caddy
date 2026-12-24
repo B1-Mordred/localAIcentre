@@ -1,0 +1,6 @@
+handle_path /wangp/* {
+    request_body {
+        max_size 12MiB
+    }
+    reverse_proxy media-wangp:8090
+}

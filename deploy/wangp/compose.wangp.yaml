@@ -1,0 +1,104 @@
+# Add to an existing P40 installation with the gateway on the internal media network.
+# No stand-alone gateway, queue, public port, writable weights or daemon socket.
+services:
+  media-wangp:
+    image: b1-ai-hub/wangp-offline:57dacc42-sm61-r12@sha256:cba803b6c316bcf9f86c98b1ed2f0e59fbbba1ed2c5430dfc5097d66131e9979
+    pull_policy: never
+    restart: unless-stopped
+    user: "999:999"
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    runtime: nvidia
+    gpus:
+      - driver: nvidia
+        device_ids: ["0"]
+    devices:
+      - /dev/nvidia0:/dev/nvidia0:rw
+      - /dev/nvidiactl:/dev/nvidiactl:rw
+      - /dev/nvidia-uvm:/dev/nvidia-uvm:rw
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools:rw
+    networks: [media]
+    mem_limit: 84g
+    memswap_limit: 84g
+    pids_limit: 512
+    stop_grace_period: 35s
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=3g,mode=1777
+    volumes:
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-t2v-comfyui/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/diffusion/diffusion_models/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf
+        target: /weights/Wan2.2-T2V-A14B-HighNoise-Q5_K_M.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-t2v-comfyui/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/diffusion/diffusion_models/Wan2.2-T2V-A14B-LowNoise-Q5_K_M.gguf
+        target: /weights/Wan2.2-T2V-A14B-LowNoise-Q5_K_M.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
+        target: /weights/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
+        target: /weights/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
+        target: /weights/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
+        target: /weights/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/text_encoders/umt5_xxl_fp16.safetensors
+        target: /weights/umt5_xxl_fp16.safetensors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-aux-comfyui/5df3a4a3ed0628002308022198249dbbbd045d09/diffusion/vae/wan_2.1_vae.safetensors
+        target: /weights/wan_2.1_vae.safetensors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-i2v-comfyui/6c6717459277b9cd1f72579d78a0fd62a79e57dc/diffusion/diffusion_models/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf
+        target: /weights/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/models/media/versions/video-v1/comfyui/b1-p40-wan22-i2v-comfyui/6c6717459277b9cd1f72579d78a0fd62a79e57dc/diffusion/diffusion_models/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf
+        target: /weights/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${B1_P40_WORKER_ROOT:-/srv/b1-p40-worker}/secrets/runtime_control_token_media
+        target: /run/secrets/runtime_control_token
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: ["CMD", "python", "-B", "/opt/b1/worker.py", "health"]
+      start_period: 20s
+      interval: 20s
+      timeout: 7s
+      retries: 3

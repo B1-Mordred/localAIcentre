@@ -1,0 +1,7 @@
+# Offline build: point BASE at the verified worker image containing all ten pinned
+# model references, tokenizer, WanGP source and CUDA 12.6 userspace. No weights.
+ARG BASE=b1-ai-hub/wangp-offline:57dacc42-sm61-r2@sha256:657f3cbb35b98b1bf8bc0d46ec7bdf9c48ed2202780d8d9bf92ee4926a3a85fd
+FROM ${BASE}
+COPY constraints-cu126.txt render.py worker.py /opt/b1/
+RUN python -m pip check && python -c "from importlib.metadata import version; from pathlib import Path; pins = [s.split('==') for s in Path('/opt/b1/constraints-cu126.txt').read_text().splitlines() if s and not s.startswith('#')]; assert len(pins) >= 200 and all(version(k) == v for k,v in pins)"
+CMD ["python", "-B", "/opt/b1/worker.py"]
